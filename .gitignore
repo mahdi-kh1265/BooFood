@@ -221,3 +221,20 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# BooFood private/local data
+node_modules/
+.wrangler/
+*.sqlite*
+*.db
+.env*
+.dev.vars*
+private-input/
+seed_restaurants.csv
+*.zip
+*.key
+
+# Private deployment configuration
+.private/
+backend/wrangler.production.jsonc
+.venv-workers/

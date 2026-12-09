@@ -1,0 +1,87 @@
+name: CI
+on:
+  push:
+    branches: [main, feat/boofood-r01]
+  pull_request:
+  workflow_dispatch:
+concurrency:
+  group: ci-${{ github.event.pull_request.head.ref || github.ref_name }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        env:
+          GIT_DEFAULT_HASH: sha256
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Unit and storage tests
+        run: PYTHONPATH=backend python -m unittest discover -s backend/tests -v
+      - name: Static frontend checks
+        run: |
+          node --check frontend/public/app.js
+          node --check frontend/public/sw.js
+      - name: Install browser test tools
+        run: |
+          python -m pip install playwright==1.51.0 pip-audit==2.8.0
+          python -m playwright install --with-deps chromium
+      - name: Dependency audit
+        run: python -m pip_audit
+      - name: Browser acceptance over real HTTP
+        run: |
+          python backend/tests/browser_setup.py "$RUNNER_TEMP/boofood"
+          export BOOFOOD_DB="$RUNNER_TEMP/boofood/browser.sqlite"
+          python backend/server.py > "$RUNNER_TEMP/boofood-server.log" 2>&1 &
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8787/api/v1/health && break; sleep 1; done
+          python backend/tests/browser_test.py "$RUNNER_TEMP/boofood/fixture.json"
+
+
+  worker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        env:
+          GIT_DEFAULT_HASH: sha256
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          python -m pip install uv playwright==1.51.0
+          python -m playwright install --with-deps chromium
+      - name: Test Python Worker and local D1
+        working-directory: backend
+        run: |
+          uv run pywrangler d1 migrations apply boofood-local-test --local
+          python tests/worker_fixture.py "$RUNNER_TEMP/worker-fixture"
+          uv run pywrangler d1 execute boofood-local-test --local --file "$RUNNER_TEMP/worker-fixture/fixture.sql"
+          uv run pywrangler dev --port 8788 --local-protocol https > "$RUNNER_TEMP/worker.log" 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -kfsS https://localhost:8788/api/v1/health > "$RUNNER_TEMP/health.json"; then
+              python -c 'import json,os; assert json.load(open(os.environ["RUNNER_TEMP"]+"/health.json"))["ok"]'
+              if ! BOOFOOD_TEST_URL=https://localhost:8788 python tests/browser_test.py "$RUNNER_TEMP/worker-fixture/fixture.json"; then
+                tail -n 50 "$RUNNER_TEMP/worker.log"
+                exit 1
+              fi
+              BOOFOOD_TEST_URL=https://localhost:8788 python tests/worker_security.py "$RUNNER_TEMP/worker-fixture/fixture.json"
+              exit 0
+            fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/worker.log"
+          exit 1
