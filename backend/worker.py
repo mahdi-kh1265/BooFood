@@ -67,7 +67,8 @@ async def mutation(db,user,data,statements,result):
         ('UPDATE households SET revision=revision+1 WHERE id=?',(hid,)),
         ('DELETE FROM write_guard WHERE op_id=?',(op,))]
     try:await db.batch(commands)
-    except Exception:
+    except Exception as error:
+        if getattr(db,'local_test',False):print('Synthetic local mutation error:',str(error)[:400])
         old=await db.first('SELECT * FROM mutation_receipts WHERE household_id=? AND op_id=?',(hid,op))
         if old and old['actor_id']==actor and old['payload_hash']==payload_hash:return json.loads(old['response_json'])
         raise Error('Conflicting write; refresh before retrying',409)
@@ -85,6 +86,7 @@ class Default(WorkerEntrypoint):
         if not url.path.startswith('/api/'):
             return await self.env.ASSETS.fetch(request)
         db=D1(self.env.DB)
+        db.local_test=url.hostname in {'localhost','127.0.0.1'}
         try:
             if url.path=='/api/v1/health':
                 await db.first('SELECT 1 AS ready')
