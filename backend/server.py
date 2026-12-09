@@ -374,6 +374,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self): self.handle_request()
     def do_POST(self): self.handle_request()
     def do_PUT(self): self.handle_request()
+    def do_PATCH(self): self.handle_request()
+    def do_DELETE(self): self.handle_request()
     def handle_request(self):
         try:self.dispatch()
         except ApiError as e:self.respond({'error':{'code':e.code,'message':e.message}},e.status)
@@ -384,3 +386,4 @@ class Handler(BaseHTTPRequestHandler):
 if __name__=='__main__':
     init(DB_PATH).close()
     ThreadingHTTPServer(('127.0.0.1',int(os.environ.get('PORT','8787'))),Handler).serve_forever()
+
