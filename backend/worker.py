@@ -118,6 +118,28 @@ class Default(WorkerEntrypoint):
                 await db.run("UPDATE sessions SET revoked_at=datetime('now') WHERE id_hash=?",(user['id_hash'],))
                 return reply({'ok':True},cookie='__Host-boofood=; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=0')
             if path=='/api/v1/restaurants' and method=='GET':return reply({'restaurants':await db.all('SELECT id,name,category,state,price_low_cents,price_high_cents,dietary_status,initial_tried,version FROM restaurants WHERE household_id=? AND deleted_at IS NULL ORDER BY name LIMIT 200',(hid,))})
+            parts=path.split('/')
+            if path=='/api/v1/restaurants' and method=='POST' or len(parts)==5 and parts[3]=='restaurants' and method=='PATCH':
+                data=await body(request);op=ident(data.get('op_id'));creating=method=='POST';rid=ident(data.get('id') if creating else parts[4]);version=data.get('expected_version')
+                before={} if creating else await db.first('SELECT * FROM restaurants WHERE household_id=? AND id=? AND deleted_at IS NULL',(hid,rid))
+                if before is None:raise Error('Place missing',404)
+                allowed={'name','category','state','price_low_cents','price_high_cents','dietary_status','initial_tried','notes'}
+                check(set(data)<=(allowed|{'op_id','id','expected_version'}))
+                fields={k:v for k,v in data.items() if k in allowed};values={'state':'experimental','dietary_status':'unknown','initial_tried':None,'notes':'','price_low_cents':None,'price_high_cents':None,**before,**fields}
+                check(isinstance(values.get('name'),str) and 1<=len(values['name'].strip())<=120)
+                check(values.get('category') in {'fast','casual','friday','date','special','cake'})
+                check(values['state'] in {'active','experimental','paused','excluded'} and values['dietary_status'] in {'eligible','unknown','blocked'})
+                check(values['initial_tried'] is None or type(values['initial_tried']) is int and values['initial_tried'] in (0,1))
+                check(isinstance(values['notes'],str) and len(values['notes'])<=2000)
+                low=cents(values['price_low_cents']);high=cents(values['price_high_cents']);check(low is None or high is None or low<=high)
+                if creating:
+                    check((await db.first('SELECT COUNT(*) n FROM restaurants WHERE household_id=? AND deleted_at IS NULL',(hid,)))['n']<200)
+                    cols=list(allowed);args=[values[c] for c in cols]
+                    statements=[('INSERT INTO restaurants(id,household_id,'+','.join(cols)+') VALUES('+','.join('?' for _ in range(2+len(cols)))+')',(rid,hid,*args))]
+                else:
+                    check(type(version) is int and version>0)
+                    statements=[guard(op,'SELECT EXISTS(SELECT 1 FROM restaurants WHERE id=? AND household_id=? AND version=? AND deleted_at IS NULL)',(rid,hid,version)),('UPDATE restaurants SET '+','.join(k+'=?' for k in fields)+',version=version+1 WHERE id=? AND household_id=?',(*fields.values(),rid,hid))]
+                return reply(await mutation(db,user,data,statements,{'id':rid,'version':1 if creating else version+1}),201 if creating else 200)
             if path=='/api/v1/visits' and method=='GET':
                 visits=await db.all('SELECT * FROM visits WHERE household_id=? AND deleted_at IS NULL ORDER BY local_date DESC,id DESC LIMIT 50',(hid,))
                 ratings=await db.all('SELECT r.visit_id,r.user_id,r.stars,r.value_stars,r.version FROM ratings r WHERE r.household_id=? AND r.visit_id IN (SELECT id FROM visits WHERE household_id=? AND deleted_at IS NULL ORDER BY local_date DESC,id DESC LIMIT 50)',(hid,hid))
@@ -134,6 +156,53 @@ class Default(WorkerEntrypoint):
                 result=await mutation(db,user,data,[("INSERT INTO visits(id,household_id,restaurant_id,meal_kind,local_date,total_cents,diners,notes,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,datetime('now'))",(op,hid,rid,kind,day,bill,diners,notes,actor))],{'id':op,'version':1})
                 return reply(result,201)
             parts=path.split('/')
+            if path=='/api/v1/decisions' and method=='GET':
+                decisions=await db.all('SELECT * FROM decisions WHERE household_id=? ORDER BY created_at DESC LIMIT 20',(hid,))
+                rolls=await db.all('SELECT ro.*,r.name restaurant FROM rolls ro JOIN restaurants r ON r.id=ro.restaurant_id AND r.household_id=ro.household_id WHERE ro.household_id=? ORDER BY ro.created_at DESC,ro.id DESC LIMIT 200',(hid,))
+                for d in decisions:
+                    latest=next((r for r in rolls if r['decision_id']==d['id']),None)
+                    if latest:d['latest_roll']=latest
+                return reply({'decisions':decisions})
+            if path=='/api/v1/decisions' and method=='POST':
+                data=await body(request);day=data.get('local_date');context_check({'local_date':day})
+                existing=await db.first("SELECT * FROM decisions WHERE household_id=? AND local_date=? AND status IN ('open','accepted')",(hid,day))
+                if existing:return reply({'decision':existing})
+                did=random_id()
+                try:await db.run("INSERT INTO decisions(id,household_id,local_date,context_json,status,created_at) VALUES(?,?,?,'{}','open',datetime('now'))",(did,hid,day))
+                except Exception:
+                    existing=await db.first("SELECT * FROM decisions WHERE household_id=? AND local_date=? AND status IN ('open','accepted')",(hid,day))
+                    if existing:return reply({'decision':existing})
+                    raise
+                return reply({'decision':await db.first('SELECT * FROM decisions WHERE id=? AND household_id=?',(did,hid))},201)
+            if len(parts)==6 and parts[3]=='decisions' and parts[5]=='roll' and method=='POST':
+                did=ident(parts[4]);data=await body(request);op=ident(data.get('op_id'));version=data.get('expected_version');check(type(version) is int and version>0)
+                c=data.get('context');context_check(c)
+                old=await db.first('SELECT * FROM mutation_receipts WHERE household_id=? AND op_id=?',(hid,op))
+                if old:
+                    check(old['actor_id']==actor and old['payload_hash']==digest(json.dumps(data,sort_keys=True,separators=(',',':'),allow_nan=False)),'Operation identifier reused')
+                    return reply(json.loads(old['response_json']))
+                decision=await db.first("SELECT * FROM decisions WHERE id=? AND household_id=? AND status='open' AND version=?",(did,hid,version))
+                if not decision:raise Error('Decision changed',409)
+                check(decision['local_date']==c['local_date'],'Decision date mismatch')
+                places,probs,details,excluded=await recommend(db,user,c)
+                if not probs:return reply({'status':'empty','excluded':{reason:list(excluded.values()).count(reason) for reason in set(excluded.values())}})
+                class RandomSource:
+                    def random(self):return int(str(crypto.randomUUID()).replace('-','')[:13],16)/2**52
+                pick=sample(probs,RandomSource());place=next(p for p in places if p['id']==pick)
+                result={'roll_id':op,'decision_id':did,'version':version+1,'restaurant_id':pick,'restaurant':place['name'],'probability':probs[pick],'distribution':probs,'details':details[pick],'excluded':excluded,'model_version':'v1.1-worker','revision':user['revision']}
+                statements=[guard(op,"SELECT EXISTS(SELECT 1 FROM decisions WHERE id=? AND household_id=? AND status='open' AND version=?) AND EXISTS(SELECT 1 FROM households WHERE id=? AND revision=?)",(did,hid,version,hid,user['revision'])),
+                    ('UPDATE decisions SET version=version+1 WHERE id=? AND household_id=?',(did,hid)),
+                    ("INSERT INTO rolls(id,household_id,decision_id,created_by,restaurant_id,probability,distribution_json,context_json,model_version,data_revision,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,datetime('now'))",(op,hid,did,actor,pick,probs[pick],json.dumps(probs),json.dumps(c),'v1.1-worker',user['revision']))]
+                return reply(await mutation(db,user,data,statements,result),201)
+            if len(parts)==6 and parts[3]=='decisions' and parts[5]=='accept' and method=='POST':
+                did=ident(parts[4]);data=await body(request);op=ident(data.get('op_id'));rid=ident(data.get('roll_id'));version=data.get('expected_version');check(type(version) is int and version>0)
+                roll=await db.first('SELECT * FROM rolls WHERE id=? AND decision_id=? AND household_id=?',(rid,did,hid))
+                if not roll:raise Error('Roll missing',404)
+                _,eligible,_,_=await recommend(db,user,json.loads(roll['context_json']))
+                if roll['restaurant_id'] not in eligible:raise Error('Place no longer eligible',409)
+                statements=[guard(op,"SELECT EXISTS(SELECT 1 FROM decisions WHERE id=? AND household_id=? AND version=? AND status='open') AND EXISTS(SELECT 1 FROM households WHERE id=? AND revision=?)",(did,hid,version,hid,user['revision'])),
+                    ("UPDATE decisions SET status='accepted',accepted_roll_id=?,version=version+1 WHERE id=? AND household_id=?",(rid,did,hid))]
+                return reply(await mutation(db,user,data,statements,{'decision_id':did,'version':version+1,'accepted_roll_id':rid}))
             if len(parts)==6 and parts[3]=='visits' and parts[5]=='rating' and method=='PUT':
                 vid=ident(parts[4]);data=await body(request);op=ident(data.get('op_id'));version=data.get('expected_version',0);stars=data.get('stars')
                 check(type(version) is int and version>=0 and type(stars) is int and 1<=stars<=5)
