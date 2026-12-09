@@ -7,3 +7,14 @@ dependencies = []
 [dependency-groups]
 dev = ["workers-py==1.17.10", "workers-runtime-sdk==1.9.7"]
 
+# Worker source is uploaded directly; suppress accidental directory discovery.
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = []
+py-modules = []
+
+[tool.uv]
+package = false

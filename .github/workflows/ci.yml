@@ -25,6 +25,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Cloudflare auto-install packaging regression
+        run: |
+          mkdir -p backend/node_modules/synthetic-package
+          python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/wheels" ./backend
       - name: Unit and storage tests
         run: PYTHONPATH=backend python -m unittest discover -s backend/tests -v
       - name: Static frontend checks
