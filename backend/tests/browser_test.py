@@ -1,0 +1,58 @@
+"""Real HTTP and Chromium acceptance tests using disposable CI accounts."""
+import json
+import os
+import sys
+import uuid
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+
+fixture=json.loads(Path(sys.argv[1]).read_text())
+with sync_playwright() as p:
+    browser=p.chromium.launch()
+    a=browser.new_context(viewport={'width':390,'height':844})
+    b=browser.new_context(viewport={'width':390,'height':844})
+    anonymous=browser.new_context()
+    assert anonymous.request.get('http://127.0.0.1:8787/api/v1/restaurants').status==401
+    pages=[];errors=[]
+    for index,context in enumerate([a,b]):
+        page=context.new_page();page.on('pageerror',lambda e:errors.append(str(e)))
+        page.goto('http://127.0.0.1:8787/')
+        page.get_by_label('Personal login key').fill(fixture['keys'][index])
+        page.get_by_role('button',name='Sign in',exact=True).click()
+        page.get_by_role('heading',name='Where to tonight?').wait_for()
+        pages.append(page)
+    page=pages[0]
+    page.get_by_role('button',name='Roll a place',exact=True).click()
+    page.get_by_role('heading',name='Synthetic',exact=False).wait_for()
+    page.get_by_role('button',name='Accept shared choice',exact=True).click()
+    page.get_by_text('Accepted � log an actual meal later',exact=True).wait_for()
+    pages[1].reload();pages[1].get_by_text('Accepted � log an actual meal later',exact=True).wait_for()
+    page.get_by_role('button',name='Journal',exact=True).click()
+    page.get_by_label('Place',exact=True).select_option(fixture['restaurants'][0])
+    page.get_by_label('Total bill incl. tax and tip ($)').fill('32.50')
+    page.get_by_role('button',name='Save actual meal',exact=True).click()
+    page.get_by_text('Bill $32.50 � 2 diners',exact=True).wait_for()
+    page.get_by_label('Your rating',exact=True).select_option('5')
+    page.get_by_text('Your rating: 5/5',exact=True).wait_for()
+    pages[1].get_by_role('button',name='Journal',exact=True).click()
+    pages[1].get_by_label('Your rating',exact=True).select_option('3')
+    pages[1].get_by_text('Your rating: 3/5',exact=True).wait_for()
+    page.reload();page.get_by_role('button',name='Journal',exact=True).click()
+    page.get_by_text('Partner rating: 3/5',exact=False).wait_for()
+    assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
+    a.set_offline(True)
+    page.get_by_label('Kind',exact=True).select_option('home')
+    page.get_by_label('Place',exact=True).select_option('')
+    page.get_by_label('Note',exact=True).fill('Synthetic offline entry')
+    page.get_by_role('button',name='Save actual meal',exact=True).click()
+    page.get_by_text('1 journal entry pending sync.',exact=True).wait_for()
+    a.set_offline(False)
+    page.get_by_text('Synthetic offline entry',exact=True).wait_for()
+    page.get_by_role('button',name='Places',exact=True).click()
+    page.get_by_label('Name',exact=True).fill('Synthetic Added')
+    page.get_by_role('button',name='Save place',exact=True).click()
+    page.get_by_text('Synthetic Added',exact=True).wait_for()
+    assert not errors,errors
+    print('Chromium acceptance: two accounts, unauthorized access, shared choice, persisted visit, independent ratings, refresh, offline sync, catalog add, mobile width, no page errors: PASS')
+    browser.close()
+
