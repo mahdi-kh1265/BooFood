@@ -13,6 +13,8 @@ from js import crypto
 from d1 import D1
 from worker_model import recommend
 from model import sample
+from backup import export_backup,validate_backup,restore_statements
+from catalog_import import prepare as prepare_catalog,statements as catalog_statements
 
 HEADERS={
     'Content-Type':'application/json; charset=utf-8',
@@ -47,11 +49,11 @@ def context_check(c):
     check(isinstance(c.get('veto_ids',[]),list) and len(c.get('veto_ids',[]))<=200)
     for v in c.get('veto_ids',[]):ident(v)
 
-async def body(request):
+async def body(request,limit=65536):
     length=request.headers.get('Content-Length')
-    if length and int(length)>65536:raise Error('Body too large',413)
+    if length and int(length)>limit:raise Error('Body too large',413)
     text=await request.text()
-    if len(text.encode())>65536:raise Error('Body too large',413)
+    if len(text.encode())>limit:raise Error('Body too large',413)
     try:value=json.loads(text)
     except Exception:raise Error('Invalid JSON')
     check(isinstance(value,dict));return value
@@ -90,7 +92,7 @@ class Default(WorkerEntrypoint):
         try:
             if url.path=='/api/v1/health':
                 await db.first('SELECT 1 AS ready')
-                return reply({'ok':True,'runtime':'python-worker','stage':'infrastructure-only'})
+                return reply({'ok':True,'runtime':'python-worker','model_version':'v1.1-worker'})
             if request.method not in {'GET','HEAD'}:
                 if request.headers.get('Origin')!=url.scheme+'://'+url.netloc:raise Error('Origin required',403)
             path=url.path;method=request.method
@@ -115,7 +117,29 @@ class Default(WorkerEntrypoint):
             if not user:raise Error('Sign in required',401)
             hid=user['household_id'];actor=user['user_id']
             if method not in {'GET','HEAD'} and not hmac.compare_digest(request.headers.get('X-CSRF-Token') or '',digest('csrf:'+raw)):raise Error('CSRF token required',403)
-            if path=='/api/v1/me' and method=='GET':return reply({'id':actor,'household_id':hid,'name':user['display_name'],'role':user['role'],'csrf':digest('csrf:'+raw)})
+            if path=='/api/v1/me' and method=='GET':return reply({'id':actor,'household_id':hid,'name':user['display_name'],'role':user['role'],'revision':user['revision'],'csrf':digest('csrf:'+raw)})
+            if path=='/api/v1/export' and method=='GET':
+                before=user['revision'];value=await export_backup(db,hid)
+                current=await db.first('SELECT revision FROM households WHERE id=?',(hid,))
+                if current['revision']!=before:raise Error('Data changed during export; retry',409)
+                return reply({'backup':value,'revision':before})
+            if path in {'/api/v1/catalog/import/validate','/api/v1/catalog/import/commit'} and method=='POST':
+                if user['role']!='owner':raise Error('Owner account required',403)
+                data=await body(request);people=await db.all("SELECT id FROM users WHERE household_id=? AND active=1 ORDER BY CASE role WHEN 'owner' THEN 0 ELSE 1 END,id",(hid,))
+                tables,summary=prepare_catalog(data.get('rows'),hid,[p['id'] for p in people])
+                if path.endswith('/validate'):return reply({'summary':summary,'revision':user['revision']})
+                check(data.get('confirm') is True,'Explicit confirmation required');op=ident(data.get('op_id'));revision=data.get('expected_revision');check(type(revision) is int and revision>=0)
+                statements=[guard(op,'SELECT EXISTS(SELECT 1 FROM households WHERE id=? AND revision=?)',(hid,revision))]+catalog_statements(tables)
+                return reply(await mutation(db,user,data,statements,{'imported':summary,'version':1}))
+            if path in {'/api/v1/import/validate','/api/v1/import/commit'} and method=='POST':
+                if user['role']!='owner':raise Error('Owner account required',403)
+                data=await body(request,1000000);value=data.get('backup');check(isinstance(value,dict),'Backup required')
+                users={p['id'] for p in await db.all('SELECT id FROM users WHERE household_id=?',(hid,))}
+                summary=validate_backup(value,hid,users)
+                if path.endswith('/validate'):return reply({'summary':summary,'revision':user['revision']})
+                check(data.get('confirm') is True,'Explicit confirmation required');op=ident(data.get('op_id'));revision=data.get('expected_revision');check(type(revision) is int and revision>=0)
+                statements=[guard(op,'SELECT EXISTS(SELECT 1 FROM households WHERE id=? AND revision=?)',(hid,revision))]+restore_statements(value,hid)
+                return reply(await mutation(db,user,data,statements,{'restored':summary,'version':1}))
             if path=='/api/v1/auth/logout' and method=='POST':
                 await db.run("UPDATE sessions SET revoked_at=datetime('now') WHERE id_hash=?",(user['id_hash'],))
                 return reply({'ok':True},cookie='__Host-boofood=; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=0')
@@ -170,7 +194,7 @@ class Default(WorkerEntrypoint):
                 existing=await db.first("SELECT * FROM decisions WHERE household_id=? AND local_date=? AND status IN ('open','accepted')",(hid,day))
                 if existing:return reply({'decision':existing})
                 did=random_id()
-                try:await db.run("INSERT INTO decisions(id,household_id,local_date,context_json,status,created_at) VALUES(?,?,?,'{}','open',datetime('now'))",(did,hid,day))
+                try:await db.batch([("INSERT INTO decisions(id,household_id,local_date,context_json,status,created_at) VALUES(?,?,?,'{}','open',datetime('now'))",(did,hid,day)),('UPDATE households SET revision=revision+1 WHERE id=?',(hid,))])
                 except Exception:
                     existing=await db.first("SELECT * FROM decisions WHERE household_id=? AND local_date=? AND status IN ('open','accepted')",(hid,day))
                     if existing:return reply({'decision':existing})
@@ -251,4 +275,5 @@ class Default(WorkerEntrypoint):
         except Exception as error:
             print('Worker failure type:',type(error).__name__)
             return reply({'error':{'code':'unavailable','message':'Service temporarily unavailable'}},503)
+
 

@@ -78,6 +78,7 @@ jobs:
                 tail -n 50 "$RUNNER_TEMP/worker.log"
                 exit 1
               fi
+              BOOFOOD_TEST_URL=https://localhost:8788 python tests/worker_security.py "$RUNNER_TEMP/worker-fixture/fixture.json"
               exit 0
             fi
             sleep 1

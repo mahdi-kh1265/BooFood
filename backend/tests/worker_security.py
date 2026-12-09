@@ -1,0 +1,90 @@
+"""HTTP security and persistence checks on a disposable D1 emulator only."""
+import json
+import os
+import sys
+import uuid
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+
+BASE=os.environ.get('BOOFOOD_TEST_URL','https://localhost:8788')
+assert BASE=='https://localhost:8788', 'Never run synthetic mutation tests on production'
+fixture=json.loads(Path(sys.argv[1]).read_text())
+def op():return str(uuid.uuid4())
+with sync_playwright() as p:
+    request=p.request.new_context(ignore_https_errors=True)
+    assert request.get(BASE+'/api/v1/visits').status==401
+    assert request.post(BASE+'/api/v1/auth/login',data={'key':fixture['keys'][0]},headers={'Origin':'https://evil.invalid'}).status==403
+    login=request.post(BASE+'/api/v1/auth/login',data={'key':fixture['keys'][0]},headers={'Origin':BASE})
+    assert login.status==200
+    cookie=login.headers['set-cookie']
+    assert cookie.startswith('__Host-boofood=') and all(x in cookie for x in ['Secure','HttpOnly','SameSite=Strict','Path=/'])
+    csrf=login.json()['csrf'];headers={'Origin':BASE,'X-CSRF-Token':csrf}
+    assert request.post(BASE+'/api/v1/visits',data={},headers={'Origin':BASE}).status==403
+    assert request.post(BASE+'/api/v1/visits',data={},headers={**headers,'Origin':'https://evil.invalid'}).status==403
+    places=request.get(BASE+'/api/v1/restaurants').json()['restaurants']
+    assert fixture['other_place'] not in [r['id'] for r in places]
+    other_entry={'op_id':op(),'restaurant_id':fixture['other_place'],'local_date':'2026-12-09','meal_kind':'dinner'}
+    assert request.post(BASE+'/api/v1/visits',data=other_entry,headers=headers).status==404
+    entry={'op_id':op(),'restaurant_id':fixture['restaurants'][0],'local_date':'2026-12-09','meal_kind':'dinner','total_cents':2100,'diners':2}
+    created=request.post(BASE+'/api/v1/visits',data=entry,headers=headers)
+    assert created.status==201
+    assert request.post(BASE+'/api/v1/visits',data=entry,headers=headers).json()==created.json()
+    assert request.post(BASE+'/api/v1/visits',data={**entry,'total_cents':2200},headers=headers).status==409
+    vid=created.json()['id']
+    assert sum(v['id']==vid for v in request.get(BASE+'/api/v1/visits').json()['visits'])==1
+    rating={'op_id':op(),'expected_version':0,'stars':5,'user_id':fixture['people'][1]}
+    assert request.put(BASE+'/api/v1/visits/'+vid+'/rating',data=rating,headers=headers).status==200
+    visit=next(v for v in request.get(BASE+'/api/v1/visits').json()['visits'] if v['id']==vid)
+    assert [r['user_id'] for r in visit['ratings']]==[fixture['people'][0]], 'Client cannot impersonate partner'
+    assert request.put(BASE+'/api/v1/visits/'+vid+'/rating',data={**rating,'op_id':op(),'stars':2},headers=headers).status==409
+    edit={'op_id':op(),'expected_version':1,'total_cents':None}
+    assert request.patch(BASE+'/api/v1/visits/'+vid,data=edit,headers=headers).status==200
+    assert request.patch(BASE+'/api/v1/visits/'+vid,data={**edit,'op_id':op()},headers=headers).status==409
+    assert request.get(BASE+'/api/v1/restaurants/unknown').status==404
+    context={'local_date':'2026-12-14','mode':'auto','exploration':.25}
+    monday=request.post(BASE+'/api/v1/recommendations/preview',data=context,headers=headers).json()['distribution']
+    friday=request.post(BASE+'/api/v1/recommendations/preview',data={**context,'local_date':'2026-12-18'},headers=headers).json()['distribution']
+    assert abs(sum(monday.values())-1)<1e-10
+    assert monday!=friday
+    for rid in fixture['restaurants'][3:]:assert rid not in monday
+    cake=request.post(BASE+'/api/v1/recommendations/preview',data={**context,'mode':'cake'},headers=headers).json()['distribution']
+    assert list(cake)==[fixture['restaurants'][3]]
+    cheap=request.post(BASE+'/api/v1/recommendations/preview',data={**context,'budget_cents':100},headers=headers).json()['distribution']
+    assert cheap=={}
+    assert request.post(BASE+'/api/v1/recommendations/preview',data={**context,'exploration':2},headers=headers).status==400
+    assert request.post(BASE+'/api/v1/visits',data={'op_id':op(),'meal_kind':'home','local_date':'2026-99-99'},headers=headers).status==400
+    assert request.post(BASE+'/api/v1/visits',data={'notes':'x'*70000},headers=headers).status==413
+    # Private handoff import is previewed, role-checked and does not fabricate observations.
+    catalog=[{'id':'synthetic-import-'+str(i),'name':'Synthetic import '+str(i),'category':'cake' if i==36 else 'fast','state':'excluded' if i==2 else 'active','tried_confirmed':'unknown','price_low_cents':'1000','price_high_cents':'1200','cuisines':'synthetic','notes':'Synthetic source only','user1_target':'0.6','user2_target':''} for i in range(37)]
+    visits_before=request.get(BASE+'/api/v1/visits').json()['visits']
+    for _ in range(2):
+        preview=request.post(BASE+'/api/v1/catalog/import/validate',data={'rows':catalog},headers=headers)
+        assert preview.status==200
+        result=request.post(BASE+'/api/v1/catalog/import/commit',data={'op_id':op(),'rows':catalog,'expected_revision':preview.json()['revision'],'confirm':True},headers=headers)
+        assert result.status==200
+    assert sum(r['name'].startswith('Synthetic import ') for r in request.get(BASE+'/api/v1/restaurants').json()['restaurants'])==37
+    assert request.get(BASE+'/api/v1/visits').json()['visits']==visits_before
+    # Full core-data restore must leave authentication and unrelated households intact.
+    exported=request.get(BASE+'/api/v1/export')
+    assert exported.status==200
+    backup=exported.json()['backup']
+    assert not {'login_keys','sessions','login_attempts'} & set(backup['tables'])
+    member=p.request.new_context(ignore_https_errors=True)
+    ml=member.post(BASE+'/api/v1/auth/login',data={'key':fixture['keys'][1]},headers={'Origin':BASE})
+    assert ml.status==200
+    assert member.post(BASE+'/api/v1/import/validate',data={'backup':backup},headers={'Origin':BASE,'X-CSRF-Token':ml.json()['csrf']}).status==403
+    validation=request.post(BASE+'/api/v1/import/validate',data={'backup':backup},headers=headers)
+    assert validation.status==200
+    restore={'op_id':op(),'backup':backup,'expected_revision':validation.json()['revision'],'confirm':True}
+    assert request.post(BASE+'/api/v1/import/commit',data={**restore,'confirm':False},headers=headers).status==400
+    result=request.post(BASE+'/api/v1/import/commit',data=restore,headers=headers)
+    assert result.status==200
+    assert request.post(BASE+'/api/v1/import/commit',data=restore,headers=headers).json()==result.json()
+    assert request.get(BASE+'/api/v1/export').json()['backup']==backup
+    other=p.request.new_context(ignore_https_errors=True)
+    assert other.post(BASE+'/api/v1/auth/login',data={'key':fixture['other_key']},headers={'Origin':BASE}).status==200
+    assert [r['id'] for r in other.get(BASE+'/api/v1/restaurants').json()['restaurants']]==[fixture['other_place']]
+    assert request.post(BASE+'/api/v1/auth/logout',data={},headers=headers).status==200
+    assert request.get(BASE+'/api/v1/visits').status==401
+    print('Worker HTTP security: tenant isolation, own ratings, CSRF/origin, cookie flags, idempotency, stale edits, hard filters, dessert isolation, validated 37-row import, backup roundtrip, validation and revocation: PASS')
+
