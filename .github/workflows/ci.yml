@@ -74,7 +74,10 @@ jobs:
           for i in $(seq 1 60); do
             if curl -fsS http://127.0.0.1:8788/api/v1/health > "$RUNNER_TEMP/health.json"; then
               python -c 'import json,os; assert json.load(open(os.environ["RUNNER_TEMP"]+"/health.json"))["ok"]'
-              BOOFOOD_TEST_URL=http://127.0.0.1:8788 python tests/browser_test.py "$RUNNER_TEMP/worker-fixture/fixture.json"
+              if ! BOOFOOD_TEST_URL=http://127.0.0.1:8788 python tests/browser_test.py "$RUNNER_TEMP/worker-fixture/fixture.json"; then
+                tail -n 50 "$RUNNER_TEMP/worker.log"
+                exit 1
+              fi
               exit 0
             fi
             sleep 1
