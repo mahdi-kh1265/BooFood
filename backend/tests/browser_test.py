@@ -6,17 +6,18 @@ import uuid
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
+BASE=os.environ.get('BOOFOOD_TEST_URL','http://127.0.0.1:8787')
 fixture=json.loads(Path(sys.argv[1]).read_text())
 with sync_playwright() as p:
     browser=p.chromium.launch()
     a=browser.new_context(viewport={'width':390,'height':844})
     b=browser.new_context(viewport={'width':390,'height':844})
     anonymous=browser.new_context()
-    assert anonymous.request.get('http://127.0.0.1:8787/api/v1/restaurants').status==401
+    assert anonymous.request.get(BASE+'/api/v1/restaurants').status==401
     pages=[];errors=[]
     for index,context in enumerate([a,b]):
         page=context.new_page();page.on('pageerror',lambda e:errors.append(str(e)))
-        page.goto('http://127.0.0.1:8787/')
+        page.goto(BASE+'/')
         page.get_by_label('Personal login key').fill(fixture['keys'][index])
         page.get_by_role('button',name='Sign in',exact=True).click()
         page.get_by_role('heading',name='Where to tonight?').wait_for()
