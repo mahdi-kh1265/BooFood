@@ -1,10 +1,18 @@
 """Cloudflare Python entry point. Private routes fail closed until implemented."""
 import hashlib
+import hmac
 import json
+import math
+import time
+import uuid
+from datetime import date
+from http.cookies import SimpleCookie
 from urllib.parse import urlsplit
 from workers import WorkerEntrypoint, Response
 from js import crypto
 from d1 import D1
+from worker_model import recommend
+from model import sample
 
 HEADERS={
     'Content-Type':'application/json; charset=utf-8',
@@ -16,6 +24,56 @@ HEADERS={
 }
 
 def digest(value):return hashlib.sha256(value.encode()).hexdigest()
+def random_id():return str(crypto.randomUUID())
+def token():return random_id().replace('-','')+random_id().replace('-','')
+class Error(Exception):
+    def __init__(self,message,status=400):self.message=message;self.status=status
+def check(value,message='Invalid input'):
+    if not value:raise Error(message)
+def ident(value):
+    try:return str(uuid.UUID(value))
+    except Exception:raise Error('Invalid identifier')
+def cents(value):
+    check(value is None or type(value) is int and 0<=value<=100000000,'Invalid cents');return value
+def context_check(c):
+    check(isinstance(c,dict));check(type(c.get('local_date')) is str)
+    try:date.fromisoformat(c['local_date'])
+    except ValueError:raise Error('Invalid date')
+    check(c.get('mode','auto') in {'auto','everyday','friday','date','special','cake'})
+    e=c.get('exploration',.25);check(type(e) in (float,int) and math.isfinite(e) and 0<=e<=1)
+    cents(c.get('budget_cents'))
+    for key in ('allow_special','allow_unknown_hours','allow_unknown_price','fairness'):
+        if key in c:check(type(c[key]) is bool)
+    check(isinstance(c.get('veto_ids',[]),list) and len(c.get('veto_ids',[]))<=200)
+    for v in c.get('veto_ids',[]):ident(v)
+
+async def body(request):
+    length=request.headers.get('Content-Length')
+    if length and int(length)>65536:raise Error('Body too large',413)
+    text=await request.text()
+    if len(text.encode())>65536:raise Error('Body too large',413)
+    try:value=json.loads(text)
+    except Exception:raise Error('Invalid JSON')
+    check(isinstance(value,dict));return value
+
+async def mutation(db,user,data,statements,result):
+    op=ident(data.get('op_id'));hid=user['household_id'];actor=user['user_id']
+    payload_hash=digest(json.dumps(data,sort_keys=True,separators=(',',':'),allow_nan=False))
+    old=await db.first('SELECT * FROM mutation_receipts WHERE household_id=? AND op_id=?',(hid,op))
+    if old:
+        if old['actor_id']!=actor or old['payload_hash']!=payload_hash:raise Error('Operation identifier reused',409)
+        return json.loads(old['response_json'])
+    commands=[('INSERT INTO mutation_receipts VALUES(?,?,?,?,?,datetime("now"))',(hid,op,actor,payload_hash,json.dumps(result)))]+statements+[
+        ('UPDATE households SET revision=revision+1 WHERE id=?',(hid,)),
+        ('DELETE FROM write_guard WHERE op_id=?',(op,))]
+    try:await db.batch(commands)
+    except Exception:
+        old=await db.first('SELECT * FROM mutation_receipts WHERE household_id=? AND op_id=?',(hid,op))
+        if old and old['actor_id']==actor and old['payload_hash']==payload_hash:return json.loads(old['response_json'])
+        raise Error('Conflicting write; refresh before retrying',409)
+    return result
+
+def guard(op,sql,params):return ('INSERT INTO write_guard(op_id,ok) SELECT ?,CASE WHEN ('+sql+') THEN 1 ELSE 0 END',(op,*params))
 def reply(value,status=200,cookie=None):
     headers=dict(HEADERS)
     if cookie:headers['Set-Cookie']=cookie
@@ -31,8 +89,70 @@ class Default(WorkerEntrypoint):
             if url.path=='/api/v1/health':
                 await db.first('SELECT 1 AS ready')
                 return reply({'ok':True,'runtime':'python-worker','stage':'infrastructure-only'})
-            # Never serve household metadata or create insecure sessions from an incomplete runtime.
-            return reply({'error':{'code':'unavailable','message':'Production authentication is not enabled yet'}},503)
-        except Exception:
+            if request.method not in {'GET','HEAD'}:
+                if request.headers.get('Origin')!=url.scheme+'://'+url.netloc:raise Error('Origin required',403)
+            path=url.path;method=request.method
+            if path=='/api/v1/auth/login' and method=='POST':
+                data=await body(request);key=data.get('key');check(isinstance(key,str) and 32<=len(key)<=256,'Invalid key')
+                # Short-lived IP bucket hashes, no raw addresses retained.
+                bucket=digest((request.headers.get('CF-Connecting-IP') or 'local')+':'+str(int(time.time())//600))
+                await db.run('INSERT INTO login_attempts(bucket_hash,attempts,expires_at) VALUES(?,1,?) ON CONFLICT(bucket_hash) DO UPDATE SET attempts=attempts+1',(bucket,int(time.time())+1200))
+                attempt=await db.first('SELECT attempts FROM login_attempts WHERE bucket_hash=?',(bucket,))
+                if attempt['attempts']>12:raise Error('Try again later',429)
+                await db.run('DELETE FROM login_attempts WHERE expires_at<?',(int(time.time()),))
+                user=await db.first('SELECT u.id FROM login_keys k JOIN users u ON u.id=k.user_id WHERE k.key_hash=? AND k.revoked_at IS NULL AND u.active=1',(digest(key),))
+                if not user:raise Error('Invalid login key',401)
+                raw=token();csrf=digest('csrf:'+raw)
+                await db.run("INSERT INTO sessions(id_hash,user_id,created_at,expires_at) VALUES(?,?,datetime('now'),datetime('now','+30 days'))",(digest(raw),user['id']))
+                return reply({'csrf':csrf},cookie='__Host-boofood='+raw+'; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000')
+            jar=SimpleCookie();jar.load(request.headers.get('Cookie') or '')
+            cookie=jar.get('__Host-boofood')
+            if not cookie:raise Error('Sign in required',401)
+            raw=cookie.value
+            user=await db.first("SELECT s.id_hash,s.user_id,u.household_id,u.display_name,u.role,h.revision FROM sessions s JOIN users u ON u.id=s.user_id JOIN households h ON h.id=u.household_id WHERE s.id_hash=? AND s.revoked_at IS NULL AND s.expires_at>datetime('now') AND u.active=1",(digest(raw),))
+            if not user:raise Error('Sign in required',401)
+            hid=user['household_id'];actor=user['user_id']
+            if method not in {'GET','HEAD'} and not hmac.compare_digest(request.headers.get('X-CSRF-Token') or '',digest('csrf:'+raw)):raise Error('CSRF token required',403)
+            if path=='/api/v1/me' and method=='GET':return reply({'id':actor,'household_id':hid,'name':user['display_name'],'role':user['role'],'csrf':digest('csrf:'+raw)})
+            if path=='/api/v1/auth/logout' and method=='POST':
+                await db.run("UPDATE sessions SET revoked_at=datetime('now') WHERE id_hash=?",(user['id_hash'],))
+                return reply({'ok':True},cookie='__Host-boofood=; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=0')
+            if path=='/api/v1/restaurants' and method=='GET':return reply({'restaurants':await db.all('SELECT id,name,category,state,price_low_cents,price_high_cents,dietary_status,initial_tried,version FROM restaurants WHERE household_id=? AND deleted_at IS NULL ORDER BY name LIMIT 200',(hid,))})
+            if path=='/api/v1/visits' and method=='GET':
+                visits=await db.all('SELECT * FROM visits WHERE household_id=? AND deleted_at IS NULL ORDER BY local_date DESC,id DESC LIMIT 50',(hid,))
+                ratings=await db.all('SELECT r.visit_id,r.user_id,r.stars,r.value_stars,r.version FROM ratings r WHERE r.household_id=? AND r.visit_id IN (SELECT id FROM visits WHERE household_id=? AND deleted_at IS NULL ORDER BY local_date DESC,id DESC LIMIT 50)',(hid,hid))
+                for v in visits:v['ratings']=[r for r in ratings if r['visit_id']==v['id']]
+                return reply({'visits':visits})
+            if path=='/api/v1/visits' and method=='POST':
+                data=await body(request);op=ident(data.get('op_id'));kind=data.get('meal_kind','dinner');check(kind in {'dinner','lunch','home','dessert','other'})
+                day=data.get('local_date');context_check({'local_date':day})
+                rid=ident(data['restaurant_id']) if data.get('restaurant_id') else None
+                check(rid is not None or kind in {'home','other'},'Place required')
+                if rid and not await db.first('SELECT 1 FROM restaurants WHERE household_id=? AND id=? AND deleted_at IS NULL',(hid,rid)):raise Error('Place missing',404)
+                bill=cents(data.get('total_cents'));diners=data.get('diners',2);check(type(diners) is int and 1<=diners<=30)
+                notes=data.get('notes','');check(isinstance(notes,str) and len(notes)<=2000)
+                result=await mutation(db,user,data,[("INSERT INTO visits(id,household_id,restaurant_id,meal_kind,local_date,total_cents,diners,notes,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,datetime('now'))",(op,hid,rid,kind,day,bill,diners,notes,actor))],{'id':op,'version':1})
+                return reply(result,201)
+            parts=path.split('/')
+            if len(parts)==6 and parts[3]=='visits' and parts[5]=='rating' and method=='PUT':
+                vid=ident(parts[4]);data=await body(request);op=ident(data.get('op_id'));version=data.get('expected_version',0);stars=data.get('stars')
+                check(type(version) is int and version>=0 and type(stars) is int and 1<=stars<=5)
+                statements=[guard(op,'SELECT EXISTS(SELECT 1 FROM visits WHERE id=? AND household_id=? AND deleted_at IS NULL) AND COALESCE((SELECT version FROM ratings WHERE visit_id=? AND user_id=? AND household_id=?),0)=?',(vid,hid,vid,actor,hid,version)),
+                    ("INSERT INTO ratings(household_id,visit_id,user_id,stars,updated_at) VALUES(?,?,?,?,datetime('now')) ON CONFLICT(visit_id,user_id) DO UPDATE SET stars=excluded.stars,updated_at=excluded.updated_at,version=ratings.version+1",(hid,vid,actor,stars))]
+                return reply(await mutation(db,user,data,statements,{'visit_id':vid,'version':version+1}))
+            if path=='/api/v1/recommendations/preview' and method=='POST':
+                c=await body(request);context_check(c);places,probs,details,excluded=await recommend(db,user,c)
+                return reply({'distribution':probs,'details':details,'excluded':excluded,'revision':user['revision'],'model_version':'v1.1-worker'})
+            if path=='/api/v1/stats' and method=='GET':
+                observed=await db.first("SELECT COUNT(*) dinners,COUNT(total_cents) known_bills,COALESCE(SUM(total_cents),0) known_spend_cents FROM visits WHERE household_id=? AND deleted_at IS NULL AND meal_kind='dinner'",(hid,))
+                ratings=await db.all("SELECT r.user_id,COUNT(*) count,AVG(stars) mean FROM ratings r JOIN visits v ON v.id=r.visit_id AND v.household_id=r.household_id WHERE v.household_id=? AND v.deleted_at IS NULL AND v.meal_kind='dinner' GROUP BY r.user_id",(hid,))
+                return reply({'observed':observed,'ratings':ratings})
+            raise Error('Endpoint not implemented',404)
+        except Error as e:
+            return reply({'error':{'code':'request_error','message':e.message}},e.status)
+        except (ValueError,TypeError):
+            return reply({'error':{'code':'validation','message':'Invalid input'}},400)
+        except Exception as error:
+            print('Worker failure type:',type(error).__name__)
             return reply({'error':{'code':'unavailable','message':'Service temporarily unavailable'}},503)
 
