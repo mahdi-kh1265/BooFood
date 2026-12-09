@@ -3,6 +3,9 @@ import json
 import os
 import sys
 import uuid
+import ssl
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
@@ -30,12 +33,27 @@ with sync_playwright() as p:
     assert created.status==201
     assert request.post(BASE+'/api/v1/visits',data=entry,headers=headers).json()==created.json()
     assert request.post(BASE+'/api/v1/visits',data={**entry,'total_cents':2200},headers=headers).status==409
+    race={**entry,'op_id':op()}
+    session='; '.join(c['name']+'='+c['value'] for c in request.storage_state()['cookies'])
+    def send_same_operation(_):
+        req=urllib.request.Request(BASE+'/api/v1/visits',data=json.dumps(race).encode(),method='POST',headers={**headers,'Cookie':session,'Content-Type':'application/json'})
+        with urllib.request.urlopen(req,context=ssl._create_unverified_context()) as response:return json.load(response)
+    with ThreadPoolExecutor(max_workers=2) as pool:race_results=list(pool.map(send_same_operation,range(2)))
+    assert race_results[0]==race_results[1]
+    assert sum(v['id']==race['op_id'] for v in request.get(BASE+'/api/v1/visits').json()['visits'])==1
     vid=created.json()['id']
     assert sum(v['id']==vid for v in request.get(BASE+'/api/v1/visits').json()['visits'])==1
     rating={'op_id':op(),'expected_version':0,'stars':5,'user_id':fixture['people'][1]}
     assert request.put(BASE+'/api/v1/visits/'+vid+'/rating',data=rating,headers=headers).status==200
     visit=next(v for v in request.get(BASE+'/api/v1/visits').json()['visits'] if v['id']==vid)
     assert [r['user_id'] for r in visit['ratings']]==[fixture['people'][0]], 'Client cannot impersonate partner'
+    second=p.request.new_context(ignore_https_errors=True)
+    sl=second.post(BASE+'/api/v1/auth/login',data={'key':fixture['keys'][1]},headers={'Origin':BASE})
+    assert sl.status==200
+    sh={'Origin':BASE,'X-CSRF-Token':sl.json()['csrf']}
+    assert second.put(BASE+'/api/v1/visits/'+vid+'/rating',data={'op_id':rating['op_id'],'expected_version':0,'stars':3},headers=sh).status==200
+    merged=next(v for v in request.get(BASE+'/api/v1/visits').json()['visits'] if v['id']==vid)
+    assert {r['user_id']:r['stars'] for r in merged['ratings']}=={fixture['people'][0]:5,fixture['people'][1]:3}
     assert request.put(BASE+'/api/v1/visits/'+vid+'/rating',data={**rating,'op_id':op(),'stars':2},headers=headers).status==409
     edit={'op_id':op(),'expected_version':1,'total_cents':None}
     assert request.patch(BASE+'/api/v1/visits/'+vid,data=edit,headers=headers).status==200
@@ -87,4 +105,3 @@ with sync_playwright() as p:
     assert request.post(BASE+'/api/v1/auth/logout',data={},headers=headers).status==200
     assert request.get(BASE+'/api/v1/visits').status==401
     print('Worker HTTP security: tenant isolation, own ratings, CSRF/origin, cookie flags, idempotency, stale edits, hard filters, dessert isolation, validated 37-row import, backup roundtrip, validation and revocation: PASS')
-

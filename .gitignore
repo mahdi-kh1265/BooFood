@@ -233,3 +233,8 @@ private-input/
 seed_restaurants.csv
 *.zip
 *.key
+
+# Private deployment configuration
+.private/
+backend/wrangler.production.jsonc
+.venv-workers/

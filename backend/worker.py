@@ -52,6 +52,7 @@ def context_check(c):
     validate_arrival(c)
 
 async def body(request,limit=65536):
+    if isinstance(request,BufferedRequest):return request.value
     length=request.headers.get('Content-Length')
     if length and int(length)>limit:raise Error('Body too large',413)
     text=await request.text()
@@ -60,10 +61,15 @@ async def body(request,limit=65536):
     except Exception:raise Error('Invalid JSON')
     check(isinstance(value,dict));return value
 
+class BufferedRequest:
+    def __init__(self,value):self.value=value
+
+def payload_digest(user,data):return digest(json.dumps({'route':user.get('_mutation_path'),'data':data},sort_keys=True,separators=(',',':'),allow_nan=False))
+
 async def mutation(db,user,data,statements,result):
     op=ident(data.get('op_id'));hid=user['household_id'];actor=user['user_id']
-    payload_hash=digest(json.dumps(data,sort_keys=True,separators=(',',':'),allow_nan=False))
-    old=await db.first('SELECT * FROM mutation_receipts WHERE household_id=? AND op_id=?',(hid,op))
+    payload_hash=payload_digest(user,data)
+    old=await db.first('SELECT * FROM mutation_receipts WHERE household_id=? AND op_id=? AND actor_id=?',(hid,op,actor))
     if old:
         if old['actor_id']!=actor or old['payload_hash']!=payload_hash:raise Error('Operation identifier reused',409)
         return json.loads(old['response_json'])
@@ -73,7 +79,7 @@ async def mutation(db,user,data,statements,result):
     try:await db.batch(commands)
     except Exception as error:
         if getattr(db,'local_test',False):print('Synthetic local mutation error:',str(error)[:400])
-        old=await db.first('SELECT * FROM mutation_receipts WHERE household_id=? AND op_id=?',(hid,op))
+        old=await db.first('SELECT * FROM mutation_receipts WHERE household_id=? AND op_id=? AND actor_id=?',(hid,op,actor))
         if old and old['actor_id']==actor and old['payload_hash']==payload_hash:return json.loads(old['response_json'])
         raise Error('Conflicting write; refresh before retrying',409)
     return result
@@ -119,6 +125,15 @@ class Default(WorkerEntrypoint):
             if not user:raise Error('Sign in required',401)
             hid=user['household_id'];actor=user['user_id']
             if method not in {'GET','HEAD'} and not hmac.compare_digest(request.headers.get('X-CSRF-Token') or '',digest('csrf:'+raw)):raise Error('CSRF token required',403)
+            user['_mutation_path']=method+':'+path
+            if method in {'POST','PUT','PATCH','DELETE'} and path!='/api/v1/auth/logout' and not path.startswith('/api/v1/sessions/'):
+                parsed=await body(request,1000000 if path.startswith('/api/v1/import/') else 65536)
+                request=BufferedRequest(parsed)
+                if parsed.get('op_id'):
+                    op=ident(parsed['op_id']);old=await db.first('SELECT * FROM mutation_receipts WHERE household_id=? AND op_id=? AND actor_id=?',(hid,op,actor))
+                    if old:
+                        if old['actor_id']!=actor or old['payload_hash']!=payload_digest(user,parsed):raise Error('Operation identifier reused',409)
+                        return reply(json.loads(old['response_json']))
             if path=='/api/v1/me' and method=='GET':return reply({'id':actor,'household_id':hid,'name':user['display_name'],'role':user['role'],'revision':user['revision'],'csrf':digest('csrf:'+raw)})
             if path=='/api/v1/export' and method=='GET':
                 before=user['revision'];value=await export_backup(db,hid)
@@ -224,9 +239,9 @@ class Default(WorkerEntrypoint):
             if len(parts)==6 and parts[3]=='decisions' and parts[5]=='roll' and method=='POST':
                 did=ident(parts[4]);data=await body(request);op=ident(data.get('op_id'));version=data.get('expected_version');check(type(version) is int and version>0)
                 c=data.get('context');context_check(c)
-                old=await db.first('SELECT * FROM mutation_receipts WHERE household_id=? AND op_id=?',(hid,op))
+                old=await db.first('SELECT * FROM mutation_receipts WHERE household_id=? AND op_id=? AND actor_id=?',(hid,op,actor))
                 if old:
-                    check(old['actor_id']==actor and old['payload_hash']==digest(json.dumps(data,sort_keys=True,separators=(',',':'),allow_nan=False)),'Operation identifier reused')
+                    check(old['actor_id']==actor and old['payload_hash']==payload_digest(user,data),'Operation identifier reused')
                     return reply(json.loads(old['response_json']))
                 decision=await db.first("SELECT * FROM decisions WHERE id=? AND household_id=? AND status='open' AND version=?",(did,hid,version))
                 if not decision:raise Error('Decision changed',409)

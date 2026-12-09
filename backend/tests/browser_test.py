@@ -51,7 +51,10 @@ with sync_playwright() as p:
     page.get_by_role('button',name='Save actual meal',exact=True).click()
     page.get_by_text('1 journal entry pending sync.',exact=True).wait_for()
     a.set_offline(False)
-    page.get_by_text('Synthetic offline entry',exact=True).wait_for()
+    try:
+        page.get_by_text('Synthetic offline entry',exact=True).wait_for()
+    except Exception:
+        raise AssertionError('Synthetic offline sync failure: '+page.locator('#notice').inner_text()+' queue='+str(page.evaluate('queued()'))) from None
     page.get_by_role('button',name='Places',exact=True).click()
     page.get_by_label('Name',exact=True).fill('Synthetic Added')
     page.get_by_role('button',name='Save place',exact=True).click()
