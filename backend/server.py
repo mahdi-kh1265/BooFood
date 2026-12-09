@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 
 from model import Context, Place, Posterior, distribution, sample, update_deficit
 from storage import init
+from passwords import verify as verify_password,username,password_input,ITERATIONS,DUMMY_SALT,DUMMY_HASH
 
 DB_PATH = os.environ.get('BOOFOOD_DB', str(Path(__file__).parent / 'boofood.sqlite'))
 PUBLIC = Path(__file__).resolve().parent.parent / 'frontend' / 'public'
@@ -163,11 +164,19 @@ class Handler(BaseHTTPRequestHandler):
         db=init(DB_PATH)
         try:
             if path=='/api/v1/auth/login' and self.command=='POST':
-                key=self.body().get('key','')
-                require(key,isinstance(key,str) and len(key)<=256,'key')
-                digest=hashlib.sha256(key.encode()).hexdigest()
-                user=db.execute('SELECT user_id FROM login_keys WHERE key_hash=? AND revoked_at IS NULL',(digest,)).fetchone()
-                if not user or not current(db,user['user_id']): raise ApiError('unauthenticated','Invalid login key',401)
+                data=self.body()
+                if 'username' in data or 'password' in data:
+                    try:name=username(data.get('username'));secret=password_input(data.get('password'))
+                    except ValueError:raise ApiError('unauthenticated','Invalid username or password',401)
+                    user=db.execute('SELECT * FROM password_credentials WHERE username=?',(name,)).fetchone()
+                    valid=verify_password(secret,user or {'salt_hex':DUMMY_SALT,'hash_hex':DUMMY_HASH,'iterations':ITERATIONS})
+                    if not user or not valid or not current(db,user['user_id']):raise ApiError('unauthenticated','Invalid username or password',401)
+                else:
+                    key=data.get('key','')
+                    require(key,isinstance(key,str) and len(key)<=256,'key')
+                    digest=hashlib.sha256(key.encode()).hexdigest()
+                    user=db.execute('SELECT user_id FROM login_keys WHERE key_hash=? AND revoked_at IS NULL',(digest,)).fetchone()
+                    if not user or not current(db,user['user_id']): raise ApiError('unauthenticated','Invalid username or password',401)
                 token=secrets.token_urlsafe(32); csrf=secrets.token_urlsafe(24)
                 db.execute("INSERT INTO sessions(id_hash,user_id,created_at,expires_at) VALUES(?,?,datetime('now'),datetime('now','+30 days'))",(hashlib.sha256(token.encode()).hexdigest(),user['user_id']))
                 db.execute('CREATE TABLE IF NOT EXISTS csrf_tokens(session_hash TEXT PRIMARY KEY, token_hash TEXT NOT NULL)')

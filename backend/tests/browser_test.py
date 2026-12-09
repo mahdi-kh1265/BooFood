@@ -14,11 +14,15 @@ with sync_playwright() as p:
     b=browser.new_context(ignore_https_errors=BASE=='https://localhost:8788',viewport={'width':390,'height':844})
     anonymous=browser.new_context(ignore_https_errors=BASE=='https://localhost:8788')
     assert anonymous.request.get(BASE+'/api/v1/restaurants').status==401
+    bad=anonymous.request.post(BASE+'/api/v1/auth/login',data={'username':'tester1','password':'synthetic-wrong-password'},headers={'Origin':BASE})
+    missing=anonymous.request.post(BASE+'/api/v1/auth/login',data={'username':'missing-user','password':'synthetic-wrong-password'},headers={'Origin':BASE})
+    assert bad.status==missing.status==401 and bad.json()==missing.json()
     pages=[];errors=[]
     for index,context in enumerate([a,b]):
         page=context.new_page();page.on('pageerror',lambda e:errors.append(str(e)))
         page.goto(BASE+'/')
-        page.get_by_label('Personal login key').fill(fixture['keys'][index])
+        page.get_by_label('Username',exact=True).fill(fixture['credentials'][index]['username'])
+        page.get_by_label('Password',exact=True).fill(fixture['credentials'][index]['password'])
         page.get_by_role('button',name='Sign in',exact=True).click()
         try:
             page.get_by_role('heading',name='Where to tonight?').wait_for()
@@ -44,6 +48,9 @@ with sync_playwright() as p:
     page.reload();page.get_by_role('button',name='Journal',exact=True).click()
     page.get_by_text('Partner rating: 3/5',exact=False).wait_for()
     assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
+    page.get_by_label('Note',exact=True).fill('Draft must survive background refresh')
+    page.evaluate('render()')
+    assert page.get_by_label('Note',exact=True).input_value()=='Draft must survive background refresh'
     a.set_offline(True)
     page.get_by_label('Kind',exact=True).select_option('home')
     page.get_by_label('Place',exact=True).select_option('')
