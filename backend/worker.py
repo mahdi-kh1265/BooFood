@@ -212,6 +212,31 @@ class Default(WorkerEntrypoint):
             if path=='/api/v1/recommendations/preview' and method=='POST':
                 c=await body(request);context_check(c);places,probs,details,excluded=await recommend(db,user,c)
                 return reply({'distribution':probs,'details':details,'excluded':excluded,'revision':user['revision'],'model_version':'v1.1-worker'})
+            if len(parts)==5 and parts[3]=='visits' and method in {'PATCH','DELETE'}:
+                vid=ident(parts[4]);data=await body(request);op=ident(data.get('op_id'));version=data.get('expected_version');check(type(version) is int and version>0)
+                before=await db.first('SELECT * FROM visits WHERE id=? AND household_id=? AND deleted_at IS NULL',(vid,hid))
+                if not before:raise Error('Visit missing',404)
+                statements=[guard(op,'SELECT EXISTS(SELECT 1 FROM visits WHERE id=? AND household_id=? AND version=? AND deleted_at IS NULL)',(vid,hid,version))]
+                if method=='DELETE':
+                    statements.append(("UPDATE visits SET deleted_at=datetime('now'),version=version+1 WHERE id=? AND household_id=?",(vid,hid)))
+                else:
+                    allowed={'local_date','restaurant_id','total_cents','diners','notes','meal_kind','occasion'}
+                    check(set(data)<=(allowed|{'op_id','expected_version'}))
+                    fields={k:v for k,v in data.items() if k in allowed};check(bool(fields))
+                    values={**before,**fields};context_check({'local_date':values['local_date']});cents(values['total_cents'])
+                    check(type(values['diners']) is int and 1<=values['diners']<=30)
+                    check(isinstance(values['notes'],str) and len(values['notes'])<=2000)
+                    check(values['meal_kind'] in {'dinner','lunch','home','dessert','other'})
+                    check(values['occasion'] is None or values['occasion'] in {'fast','casual','friday','date','special','cake'})
+                    check(values['restaurant_id'] or values['meal_kind'] in {'home','other'},'Place required')
+                    if values['restaurant_id'] and not await db.first('SELECT 1 FROM restaurants WHERE id=? AND household_id=? AND deleted_at IS NULL',(ident(values['restaurant_id']),hid)):raise Error('Place missing',404)
+                    statements.append(('UPDATE visits SET '+','.join(k+'=?' for k in fields)+',version=version+1 WHERE id=? AND household_id=?',(*fields.values(),vid,hid)))
+                return reply(await mutation(db,user,data,statements,{'id':vid,'version':version+1,'deleted':method=='DELETE'}))
+            if path=='/api/v1/sessions' and method=='GET':
+                return reply({'sessions':await db.all('SELECT id_hash id,created_at,expires_at FROM sessions WHERE user_id=? AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 50',(actor,))})
+            if len(parts)==5 and parts[3]=='sessions' and method=='DELETE':
+                await db.run("UPDATE sessions SET revoked_at=datetime('now') WHERE id_hash=? AND user_id=?",(parts[4],actor))
+                return reply({'ok':True})
             if path=='/api/v1/stats' and method=='GET':
                 observed=await db.first("SELECT COUNT(*) dinners,COUNT(total_cents) known_bills,COALESCE(SUM(total_cents),0) known_spend_cents FROM visits WHERE household_id=? AND deleted_at IS NULL AND meal_kind='dinner'",(hid,))
                 ratings=await db.all("SELECT r.user_id,COUNT(*) count,AVG(stars) mean FROM ratings r JOIN visits v ON v.id=r.visit_id AND v.household_id=r.household_id WHERE v.household_id=? AND v.deleted_at IS NULL AND v.meal_kind='dinner' GROUP BY r.user_id",(hid,))
