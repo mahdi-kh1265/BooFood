@@ -36,7 +36,7 @@ jobs:
           python -m pip install playwright==1.51.0 pip-audit==2.8.0
           python -m playwright install --with-deps chromium
       - name: Dependency audit
-        run: python -m pip_audit --disable-pip
+        run: python -m pip_audit
       - name: Browser acceptance over real HTTP
         run: |
           python backend/tests/browser_setup.py "$RUNNER_TEMP/boofood"
