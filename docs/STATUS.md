@@ -1,6 +1,6 @@
 # BooFood implementation status — 2026-12-09
 
-Branch: `feat/boofood-r01` in a local initialized checkout of the verified empty public `mahdi-kh1265/BooFood` repository. Git clone, push and npm registry access failed due sandbox DNS/network restrictions. Connected GitHub write API returned 403 `Resource not accessible by integration`. No remote commit, PR, Cloudflare deployment, or phone test is claimed. Private handoff remains outside the repo.
+Branch: `feat/boofood-r01`. The tested local prototype is uploaded to the public `mahdi-kh1265/BooFood` repository via the GitHub connection, based on the existing main branch and preserving its license and ignore rules. Draft PR: https://github.com/mahdi-kh1265/BooFood/pull/1 . Initial remote implementation commit: `38037f2b2c1f9cb61ab8801b78bd4e70fb2a87ab52526f766b38aff0189eac9c`. Shell DNS remains blocked, but GitHub connector access is now working. No Cloudflare deployment or phone test is claimed. Private handoff remains outside the repo.
 
 | Gate | Status | Evidence and remaining work |
 |---|---|---|
