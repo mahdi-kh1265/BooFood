@@ -1,23 +1,59 @@
-# BooFood implementation status — 2026-12-09
+# BooFood implementation status — R03, 2026-12-09
 
-Branch: `feat/boofood-r01`. The tested local prototype is uploaded to the public `mahdi-kh1265/BooFood` repository via the GitHub connection, based on the existing main branch and preserving its license and ignore rules. Draft PR: https://github.com/mahdi-kh1265/BooFood/pull/1 . Initial remote implementation commit: `38037f2b2c1f9cb61ab8801b78bd4e70fb2a87ab52526f766b38aff0189eac9c`. Shell DNS remains blocked, but GitHub connector access is now working. No Cloudflare deployment or phone test is claimed. Private handoff remains outside the repo.
+Source branch: `feat/boofood-r01`. Existing draft PR: https://github.com/mahdi-kh1265/BooFood/pull/1
 
-| Gate | Status | Evidence and remaining work |
+## Verified evidence
+
+CI run: https://github.com/mahdi-kh1265/BooFood/actions/runs/48294725989
+Tested implementation commit: `d0d82d5c835926df36ccc130bc7311b01f4cebbace2207e4237d9c33771a2b94`.
+
+- 19 Python reference and SQLite handler tests passed on GitHub-hosted Ubuntu.
+- JavaScript syntax checks passed.
+- Dependency audit reported no known vulnerabilities in the test environment.
+- Real Chromium acceptance passed against the SQLite HTTP server.
+- Both D1 migrations applied to a separate disposable local D1 emulator.
+- Python Worker started under pywrangler/workerd.
+- The same Chromium acceptance passed against that Worker and local D1 over HTTPS.
+- The browser flow verifies two independent account logins, anonymous denial, shared decision acceptance, persisted dinner, independent ratings, refresh, offline journal creation and reconnect sync, catalog creation, mobile width, and no page exceptions.
+- All CI fixtures are synthetic. No real preferences, credentials, private import or journal are sent to CI.
+- PNG 180/192/512 icons, manifest references and public-only service worker cache are committed. Physical installation has not been tested.
+
+## Cloud account observations
+
+Using the connected Chrome dashboard, Workers **Free** was visibly the current $0 plan. No Workers projects or D1 databases existed initially. Created the empty production D1 database named `boofood-db` and verified its dashboard showed zero tables. No remote schema, accounts, private preferences or journal data have been imported.
+
+No paid plan, billing upgrade, external paid API or domain was enabled. Production account/database identifiers remain outside public configuration. The committed Wrangler configuration points to a placeholder **local test** binding.
+
+Cloudflare's GitHub connection flow was opened, but the computer/browser connection terminated during authorization. Its completion is not verified. The computer environment and browser subsequently became unavailable. No production Worker or deployed app URL is claimed.
+
+## Gate status
+
+| Gate | Status | Evidence / remaining |
 |---|---|---|
-| G0 | PARTIAL | Reference 15/15 passed; SQLite schema loaded and 25 tables verified in tests. Remote identified via connected GitHub repository listing, but shell clone failed. Official free limits reviewed. |
-| G1 | PARTIAL | Local standard-library server and static UI implemented; no real HTTP/browser run due loopback restriction. No D1 emulator/Worker. |
-| G2 | PARTIAL | Two synthetic key accounts, hashed key/session, logout, CSRF, household scope tested in-process. No production HTTPS cookie, rate limit, or D1 auth. Private 37-row import preview/idempotent commit available locally. |
-| G3 | PARTIAL | Pure reference model, persisted roll, exact distribution, veto in UI, accept with decision version. Missing branch selection, verified hours calculation, full uncertainty confirmation and broader property tests. |
-| G4 | PARTIAL | Real visits, separate ratings, posterior rebuilt on next roll, home/dessert excluded from dinner counts; versioned visit correction/soft delete implemented. Food hall items and rating deletion absent. |
-| G5 | PARTIAL | Shared DB decision and independently rated visits, stable offline journal IDs, foreground sync and conflict on stale rating/version. Lost response retry for visits and rolls tested. Offline browser/device tests absent. |
-| G6 | PARTIAL | Places add/edit including state, price, tried and diet review; basic observed stats. Branches, hours, travel, vendors and detailed stats absent. |
-| G7 | PARTIAL | Responsive static shell, manifest, SVG icon and SW; HTTPS device install and PNG icon validation absent. React/Vite stack unavailable in sandbox. |
-| G8 | PARTIAL | Fairness, category smoothing, fatigue, acceptance factor and Dirichlet math inherited/adapted; predictive cost quantiles and simulation absent. |
-| G9 | PARTIAL | Synthetic tests, public-safe source, scoped reads and writes. Export/import backup, full threat test and secret scan not complete. |
-| G10 | NOT RUN | No verified free Cloudflare account, D1 binding or Worker CPU measurements. |
+| G0 | PARTIAL | Reference 15/15 and original 25-table schema passed; existing remote preserved; public source uploaded. Full task-history secret scan remains. |
+| G1 | PARTIAL | Real same-origin SQLite and Python Worker/local D1 browser tests pass. Dependency lock/toolchain pinning and complete bootstrap documentation remain. |
+| G2 | PARTIAL | Worker has hashed high-entropy credentials/sessions, Secure HttpOnly SameSite cookie, CSRF/origin checks, D1 login-rate buckets and own-session revocation. Broader threat tests and actual production provisioning remain. |
+| G3 | PARTIAL | Canonical Bayesian engine, persisted distribution, roll, veto and shared accept exercised through browser. Branches, verified hours, travel, stale acceptance cases and broader property tests remain. |
+| G4 | PARTIAL | Actual journal, independent ratings and versioned correction/deletion routes implemented; journal/rating creation verified in browser. Full edit/delete replay and food hall tests remain. |
+| G5 | PARTIAL | Offline creation/reconnect and independent-user shared data pass in Chromium. Offline restart, service worker upgrades, auth-expiry/conflict resolution and browser storage failure tests remain. |
+| G6 | PARTIAL | Place add/edit/state/price/diet review and basic observed stats implemented. Manual hours editor, branches/vendors/travel and detailed analytics remain. |
+| G7 | PARTIAL | Static mobile frontend accepted for this MVP, PNG icons/manifest/SW committed, mobile width checked. HTTPS installation on real phones and Chrome install audit remain. |
+| G8 | PARTIAL | Worker uses canonical Python model with grouped SQL inputs. Fairness uses latest 100 paired ratings, with omitted EWMA influence bounded by .9^100; exact all-history replay remains. Predictive pricing/simulation are deferred. |
+| G9 | PARTIAL | Synthetic-only CI and dependency audit pass. Full security suite and backup/export/restore are incomplete. |
+| G10 | BLOCKED | Account Free plan and empty D1 verified. Browser authorization interrupted; no production Worker, deployment, private import, or actual Worker CPU/latency/usage measurements. |
 
-Tests executed locally: `PYTHONPATH=backend python -m unittest discover -s backend/tests -v`: **19/19 passed** after replacing network-bound HTTP checks with in-process handler dispatch (Windows sandbox denies loopback client socket). Private importer preview + twice-commit local check: 37 restaurants, zero visits. `node --check frontend/public/app.js` and `node --check frontend/public/sw.js`: passed. `npm view react version`, `git clone`, `git push`: failed DNS; connected GitHub create-file returned 403. No actual server startup or browser UI smoke test has passed yet.
+## Runtime decisions and limits
 
-The model currently reads bounded catalog but scans all dinner history per roll in local SQLite; that violates the intended long-history performance gate. Hours are treated as unknown. The UI can only approve dietary choices via the local CLI. This code must not be deployed publicly.
+Python remains canonical and is also used in the Worker; no TypeScript port is required by current local evidence. Real Cloudflare CPU is **not measured**; local/emulator wall time cannot establish Free CPU compatibility.
 
-Next actions: obtain networked checkout/dependencies, implement React/Vite frontend and Python Worker/D1 adapter, complete CRUD and journal corrections, test with D1 emulator and real browsers, verify free account, deploy manually after review, measure actual CPU. The current local prototype is suitable for continued development, not production use.
+Worker model inputs use grouped rating counts, last-visit aggregates, category counts and a bounded paired-rating tail, eliminating unbounded history serialization and per-restaurant preference queries. Database row scans and long-history performance still need measurement. The original SQLite development server retains its simpler history replay and must remain localhost-only.
+
+The Worker D1 adapter must pass a retained Python list of statements to the SDK batch method. Manually converting the list with pyodide to_js released borrowed proxies and broke atomic writes; the corrected pattern passes the browser test. Batch guards and receipts are present, but the comprehensive lost-response, cross-household and rollback tests remain necessary.
+
+Manual opening hours currently remain unknown in the Worker, and travel/branch selection is incomplete. Strict hours therefore excludes unknown schedules. The app does not claim verified availability or dietary certification.
+
+## Next required action
+
+Reconnect the computer/Chrome Work session and inspect Cloudflare's pending GitHub authorization. Restrict access to BooFood. Then finish security, manual metadata and backup gates before configuring a manual deployment from reviewed code. Keep PR #1 draft and do not merge while those gates remain incomplete.
+
+The deploy workflow is deliberately a failing guard and does not use production credentials. It must be replaced with a validated manual deployment workflow after the remaining checks; its presence is not a completed CI/CD deployment.
