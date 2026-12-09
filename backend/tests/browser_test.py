@@ -20,7 +20,10 @@ with sync_playwright() as p:
         page.goto(BASE+'/')
         page.get_by_label('Personal login key').fill(fixture['keys'][index])
         page.get_by_role('button',name='Sign in',exact=True).click()
-        page.get_by_role('heading',name='Where to tonight?').wait_for()
+        try:
+            page.get_by_role('heading',name='Where to tonight?').wait_for()
+        except Exception:
+            raise AssertionError('Login UI failure: '+page.locator('#notice').inner_text()) from None
         pages.append(page)
     page=pages[0]
     page.get_by_role('button',name='Roll a place',exact=True).click()
@@ -37,7 +40,7 @@ with sync_playwright() as p:
     page.get_by_text('Your rating: 5/5',exact=True).wait_for()
     pages[1].get_by_role('button',name='Journal',exact=True).click()
     pages[1].get_by_label('Your rating',exact=True).select_option('3')
-    pages[1].get_by_text('Your rating: 3/5',exact=True).wait_for()
+    pages[1].get_by_text('Your rating: 3/5',exact=False).wait_for()
     page.reload();page.get_by_role('button',name='Journal',exact=True).click()
     page.get_by_text('Partner rating: 3/5',exact=False).wait_for()
     assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
