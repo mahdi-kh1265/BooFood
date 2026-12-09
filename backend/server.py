@@ -205,7 +205,7 @@ class Handler(BaseHTTPRequestHandler):
             if len(parts)==5 and parts[3]=='restaurants' and self.command=='PATCH':
                 rid=uid(parts[4]);data=self.body();expected=require(data.get('expected_version'),type(data.get('expected_version')) is int and data['expected_version']>=1,'version')
                 allowed={'name','category','state','price_low_cents','price_high_cents','dietary_status','notes','initial_tried'}
-                fields={k:v for k,v in data.items() if k!='expected_version'}
+                fields={k:v for k,v in data.items() if k not in {'expected_version','op_id'}}
                 require(fields,bool(fields) and set(fields)<=allowed,'catalog fields')
                 before=db.execute('SELECT * FROM restaurants WHERE id=? AND household_id=? AND deleted_at IS NULL',(rid,hid)).fetchone()
                 if not before:raise ApiError('not_found','Place missing',404)
@@ -324,7 +324,7 @@ class Handler(BaseHTTPRequestHandler):
                 fields={}
                 if self.command=='PATCH':
                     allowed={'local_date','restaurant_id','total_cents','diners','notes','meal_kind','occasion'}
-                    fields={k:v for k,v in data.items() if k!='expected_version'}
+                    fields={k:v for k,v in data.items() if k not in {'expected_version','op_id'}}
                     require(fields,bool(fields) and set(fields)<=allowed,'visit fields')
                     values=dict(visit);values.update(fields)
                     local_date(values['local_date']);cents(values['total_cents'])
