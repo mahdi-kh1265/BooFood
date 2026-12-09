@@ -48,6 +48,7 @@ with sync_playwright() as p:
     page.get_by_label('Kind',exact=True).select_option('home')
     page.get_by_label('Place',exact=True).select_option('')
     page.get_by_label('Note',exact=True).fill('Synthetic offline entry')
+    assert page.get_by_label('Kind',exact=True).input_value()=='home', 'Background refresh lost selected meal kind'
     page.get_by_role('button',name='Save actual meal',exact=True).click()
     page.get_by_text('1 journal entry pending sync.',exact=True).wait_for()
     a.set_offline(False)

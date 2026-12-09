@@ -24,7 +24,7 @@ Using the connected Chrome dashboard, Workers **Free** was visibly the current $
 
 No paid plan, billing upgrade, external paid API or domain was enabled. Production account/database identifiers remain outside public configuration. The committed Wrangler configuration points to a placeholder **local test** binding.
 
-Cloudflare's GitHub connection flow was opened, but the computer/browser connection terminated during authorization. Its completion is not verified. The computer environment and browser subsequently became unavailable. No production Worker or deployed app URL is claimed.
+Cloudflare GitHub OAuth is now connected and BooFood is selected. The Python build/deploy form is prepared with preview builds disabled and the D1 identifier encrypted. The default build-token permissions require review before creation. No production Worker or deployed app URL is claimed.
 
 ## Gate status
 
@@ -50,10 +50,20 @@ Worker model inputs use grouped rating counts, last-visit aggregates, category c
 
 The Worker D1 adapter must pass a retained Python list of statements to the SDK batch method. Manually converting the list with pyodide to_js released borrowed proxies and broke atomic writes; the corrected pattern passes the browser test. Batch guards and receipts are present, but the comprehensive lost-response, cross-household and rollback tests remain necessary.
 
-Manual opening hours currently remain unknown in the Worker, and travel/branch selection is incomplete. Strict hours therefore excludes unknown schedules. The app does not claim verified availability or dietary certification.
+Manual weekly hours are implemented with split, overnight, Sunday rollover and holiday evaluation; a single primary-location editor is available. Branch management and travel selection remain incomplete. Strict hours excludes unknown schedules. The app does not claim verified availability or dietary certification.
+
+## Current implementation checkpoint
+
+33 local Python tests pass (reference, storage, grouped Worker model, backup validation/rollback, hours, deployment guard and private account provisioning). Latest source is on feat/boofood-r01. These local results do not replace Worker HTTP acceptance.
+
+Added owner-only 37-row CSV import with deterministic identifiers, no invented visits/observations, and conservative provisional pricing. Added same-household core JSON backup/restore with account preservation, field/parent validation, revision checks and atomic batches. Added manual weekly-hours editor and shared persistent veto context. Added actor-and-route-scoped retry receipts, simultaneous retry and two-user collision tests. Production identifiers remain in ignored private config or encrypted build settings.
+
+The expanded Worker browser check found background data refresh could reset a journal draft during entry. A fix now preserves the draft across renders; CI is verifying it. Security/import/restore HTTP checks run after that browser flow and are not yet claimed passed.
 
 ## Next required action
 
-Reconnect the computer/Chrome Work session and inspect Cloudflare's pending GitHub authorization. Restrict access to BooFood. Then finish security, manual metadata and backup gates before configuring a manual deployment from reviewed code. Keep PR #1 draft and do not merge while those gates remain incomplete.
+Require a green exact-commit CI run, finish remaining security failures, then complete the prepared Cloudflare deployment. Its default build token grants broad account capabilities, so review scope before creation. Verify real Cloudflare Free CPU/latency and production account isolation before importing real private data. Provisioning source is ready but real personal keys have not been created or uploaded.
 
-The deploy workflow is deliberately a failing guard and does not use production credentials. It must be replaced with a validated manual deployment workflow after the remaining checks; its presence is not a completed CI/CD deployment.
+The manual deploy workflow now checks exact-main successful CI, a verified-free-plan input and private environment secrets. It does not deploy on push or pull request. It has not yet been exercised with production credentials. See RUN_AND_DEPLOY.md for exact commands.
+
+Remaining gates include full history privacy scanning, production runtime measurement, exact all-history fairness replay, feedback learning, travel/vendor UI, offline restart/auth-expiry/conflict flows, fuller analytics and physical phone installation. Gate rows above describe the last fully verified baseline; the additions in this checkpoint remain under expanded CI validation.
