@@ -4,6 +4,9 @@ on:
     branches: [main, feat/boofood-r01]
   pull_request:
   workflow_dispatch:
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -33,7 +36,7 @@ jobs:
           python -m pip install playwright==1.51.0 pip-audit==2.8.0
           python -m playwright install --with-deps chromium
       - name: Dependency audit
-        run: python -m pip_audit --disable-pip --no-deps
+        run: python -m pip_audit --disable-pip
       - name: Browser acceptance over real HTTP
         run: |
           python backend/tests/browser_setup.py "$RUNNER_TEMP/boofood"
