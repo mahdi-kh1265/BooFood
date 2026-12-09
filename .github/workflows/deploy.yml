@@ -1,0 +1,13 @@
+name: Deploy reviewed production build
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo 'Deployment is intentionally blocked until Worker/D1 security and runtime gates pass.'
+          exit 1
+
