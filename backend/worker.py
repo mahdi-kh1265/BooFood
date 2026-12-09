@@ -15,6 +15,7 @@ from worker_model import recommend
 from model import sample
 from backup import export_backup,validate_backup,restore_statements
 from catalog_import import prepare as prepare_catalog,statements as catalog_statements
+from hours import validate_schedule,validate_arrival
 
 HEADERS={
     'Content-Type':'application/json; charset=utf-8',
@@ -48,6 +49,7 @@ def context_check(c):
         if key in c:check(type(c[key]) is bool)
     check(isinstance(c.get('veto_ids',[]),list) and len(c.get('veto_ids',[]))<=200)
     for v in c.get('veto_ids',[]):ident(v)
+    validate_arrival(c)
 
 async def body(request,limit=65536):
     length=request.headers.get('Content-Length')
@@ -143,8 +145,27 @@ class Default(WorkerEntrypoint):
             if path=='/api/v1/auth/logout' and method=='POST':
                 await db.run("UPDATE sessions SET revoked_at=datetime('now') WHERE id_hash=?",(user['id_hash'],))
                 return reply({'ok':True},cookie='__Host-boofood=; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=0')
-            if path=='/api/v1/restaurants' and method=='GET':return reply({'restaurants':await db.all('SELECT id,name,category,state,price_low_cents,price_high_cents,dietary_status,initial_tried,version FROM restaurants WHERE household_id=? AND deleted_at IS NULL ORDER BY name LIMIT 200',(hid,))})
+            if path=='/api/v1/restaurants' and method=='GET':return reply({'restaurants':await db.all('SELECT id,name,category,state,price_low_cents,price_high_cents,dietary_status,initial_tried,notes,version FROM restaurants WHERE household_id=? AND deleted_at IS NULL ORDER BY name LIMIT 200',(hid,))})
             parts=path.split('/')
+            if len(parts)==6 and parts[3]=='restaurants' and parts[5]=='schedule' and method in {'GET','PUT'}:
+                rid=ident(parts[4]);place=await db.first('SELECT version FROM restaurants WHERE id=? AND household_id=? AND deleted_at IS NULL',(rid,hid))
+                if not place:raise Error('Place missing',404)
+                lid=str(uuid.uuid5(uuid.NAMESPACE_URL,rid+'/primary-location'))
+                loc=await db.first('SELECT hours_checked_at FROM locations WHERE id=? AND household_id=? AND restaurant_id=?',(lid,hid,rid))
+                if method=='GET':
+                    periods=await db.all('SELECT start_minute,end_minute FROM hours_intervals WHERE location_id=? ORDER BY start_minute',(lid,)) if loc else []
+                    return reply({'known':bool(loc and loc['hours_checked_at']),'checked_at':loc['hours_checked_at'] if loc else None,'intervals':[[p['start_minute'],p['end_minute']] for p in periods],'version':place['version']})
+                data=await body(request);op=ident(data.get('op_id'));version=data.get('expected_version');check(type(version) is int and version>0)
+                check(type(data.get('known')) is bool);periods=validate_schedule(data.get('intervals',[]));checked=data.get('checked_at') if data['known'] else None
+                if checked:date.fromisoformat(checked)
+                if data['known']:check(isinstance(checked,str),'Verification date required')
+                rows=[{'id':str(uuid.uuid5(uuid.NAMESPACE_URL,lid+'/'+str(a)+'/'+str(b))),'location_id':lid,'start_minute':a,'end_minute':b} for a,b in periods]
+                statements=[guard(op,'SELECT EXISTS(SELECT 1 FROM restaurants WHERE id=? AND household_id=? AND version=? AND deleted_at IS NULL) AND (NOT EXISTS(SELECT 1 FROM locations WHERE id=?) OR EXISTS(SELECT 1 FROM locations WHERE id=? AND household_id=? AND restaurant_id=?))',(rid,hid,version,lid,lid,hid,rid)),
+                    ("INSERT INTO locations(id,household_id,restaurant_id,label,hours_checked_at) VALUES(?,?,?,'Primary branch',?) ON CONFLICT(id) DO UPDATE SET hours_checked_at=excluded.hours_checked_at,version=locations.version+1",(lid,hid,rid,checked)),
+                    ('DELETE FROM hours_intervals WHERE location_id=?',(lid,)),
+                    ("INSERT INTO hours_intervals(id,location_id,start_minute,end_minute) SELECT json_extract(value,'$.id'),json_extract(value,'$.location_id'),json_extract(value,'$.start_minute'),json_extract(value,'$.end_minute') FROM json_each(?)",(json.dumps(rows),)),
+                    ('UPDATE restaurants SET version=version+1 WHERE id=? AND household_id=?',(rid,hid))]
+                return reply(await mutation(db,user,data,statements,{'id':rid,'version':version+1}))
             if path=='/api/v1/restaurants' and method=='POST' or len(parts)==5 and parts[3]=='restaurants' and method=='PATCH':
                 data=await body(request);op=ident(data.get('op_id'));creating=method=='POST';rid=ident(data.get('id') if creating else parts[4]);version=data.get('expected_version')
                 before={} if creating else await db.first('SELECT * FROM restaurants WHERE household_id=? AND id=? AND deleted_at IS NULL',(hid,rid))
@@ -210,22 +231,25 @@ class Default(WorkerEntrypoint):
                 decision=await db.first("SELECT * FROM decisions WHERE id=? AND household_id=? AND status='open' AND version=?",(did,hid,version))
                 if not decision:raise Error('Decision changed',409)
                 check(decision['local_date']==c['local_date'],'Decision date mismatch')
+                c={**c,'veto_ids':sorted(set(c.get('veto_ids',[]))|set(json.loads(decision['context_json']).get('veto_ids',[])))}
                 places,probs,details,excluded=await recommend(db,user,c)
                 if not probs:return reply({'status':'empty','excluded':{reason:list(excluded.values()).count(reason) for reason in set(excluded.values())}})
                 class RandomSource:
                     def random(self):return int(str(crypto.randomUUID()).replace('-','')[:13],16)/2**52
                 pick=sample(probs,RandomSource());place=next(p for p in places if p['id']==pick)
-                result={'roll_id':op,'decision_id':did,'version':version+1,'restaurant_id':pick,'restaurant':place['name'],'probability':probs[pick],'distribution':probs,'details':details[pick],'excluded':excluded,'model_version':'v1.1-worker','revision':user['revision']}
+                location_id=next(iter(details[pick]['eligible_location_ids']),None)
+                result={'roll_id':op,'decision_id':did,'version':version+1,'restaurant_id':pick,'location_id':location_id,'restaurant':place['name'],'probability':probs[pick],'distribution':probs,'details':details[pick],'excluded':excluded,'model_version':'v1.1-worker','revision':user['revision']}
                 statements=[guard(op,"SELECT EXISTS(SELECT 1 FROM decisions WHERE id=? AND household_id=? AND status='open' AND version=?) AND EXISTS(SELECT 1 FROM households WHERE id=? AND revision=?)",(did,hid,version,hid,user['revision'])),
-                    ('UPDATE decisions SET version=version+1 WHERE id=? AND household_id=?',(did,hid)),
-                    ("INSERT INTO rolls(id,household_id,decision_id,created_by,restaurant_id,probability,distribution_json,context_json,model_version,data_revision,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,datetime('now'))",(op,hid,did,actor,pick,probs[pick],json.dumps(probs),json.dumps(c),'v1.1-worker',user['revision']))]
+                    ('UPDATE decisions SET version=version+1,context_json=? WHERE id=? AND household_id=?',(json.dumps(c),did,hid)),
+                    ("INSERT INTO rolls(id,household_id,decision_id,created_by,restaurant_id,location_id,probability,distribution_json,context_json,model_version,data_revision,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,datetime('now'))",(op,hid,did,actor,pick,location_id,probs[pick],json.dumps(probs),json.dumps(c),'v1.1-worker',user['revision']))]
                 return reply(await mutation(db,user,data,statements,result),201)
             if len(parts)==6 and parts[3]=='decisions' and parts[5]=='accept' and method=='POST':
                 did=ident(parts[4]);data=await body(request);op=ident(data.get('op_id'));rid=ident(data.get('roll_id'));version=data.get('expected_version');check(type(version) is int and version>0)
                 roll=await db.first('SELECT * FROM rolls WHERE id=? AND decision_id=? AND household_id=?',(rid,did,hid))
                 if not roll:raise Error('Roll missing',404)
-                _,eligible,_,_=await recommend(db,user,json.loads(roll['context_json']))
+                _,eligible,details,_=await recommend(db,user,json.loads(roll['context_json']))
                 if roll['restaurant_id'] not in eligible:raise Error('Place no longer eligible',409)
+                if roll['location_id'] and roll['location_id'] not in details[roll['restaurant_id']]['eligible_location_ids']:raise Error('Branch no longer eligible',409)
                 statements=[guard(op,"SELECT EXISTS(SELECT 1 FROM decisions WHERE id=? AND household_id=? AND version=? AND status='open') AND EXISTS(SELECT 1 FROM households WHERE id=? AND revision=?)",(did,hid,version,hid,user['revision'])),
                     ("UPDATE decisions SET status='accepted',accepted_roll_id=?,version=version+1 WHERE id=? AND household_id=?",(rid,did,hid))]
                 return reply(await mutation(db,user,data,statements,{'decision_id':did,'version':version+1,'accepted_roll_id':rid}))
@@ -275,5 +299,4 @@ class Default(WorkerEntrypoint):
         except Exception as error:
             print('Worker failure type:',type(error).__name__)
             return reply({'error':{'code':'unavailable','message':'Service temporarily unavailable'}},503)
-
 

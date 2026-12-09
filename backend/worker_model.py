@@ -3,9 +3,11 @@ import json
 from collections import defaultdict
 from datetime import date
 from model import Place,Posterior,Context,distribution,update_deficit
+from hours import opening,validate_arrival
 
 async def recommend(db,user,context):
     hid=user['household_id'];day=date.fromisoformat(context['local_date'])
+    validate_arrival(context)
     people=await db.all("SELECT id FROM users WHERE household_id=? AND active=1 ORDER BY CASE role WHEN 'owner' THEN 0 ELSE 1 END,id",(hid,))
     if len(people)!=2:raise ValueError('Two active accounts required')
     ids=[p['id'] for p in people]
@@ -35,6 +37,14 @@ async def recommend(db,user,context):
         for tag in tags[rid]:cuisine_last[tag]=max(cuisine_last.get(tag,d),d)
     feedback=await db.all("SELECT ro.restaurant_id,f.response,f.reason,COUNT(*) n FROM feedback f JOIN rolls ro ON ro.id=f.roll_id AND ro.household_id=f.household_id WHERE f.household_id=? AND json_extract(ro.context_json,'$.mode')=? GROUP BY ro.restaurant_id,f.response,f.reason",(hid,context.get('mode','auto')))
     model=[]
+    locations=await db.all('SELECT id,restaurant_id,hours_checked_at FROM locations WHERE household_id=? AND deleted_at IS NULL LIMIT 601',(hid,))
+    if len(locations)>600:raise ValueError('Too many branches')
+    hours=await db.all('SELECT h.location_id,h.start_minute,h.end_minute FROM hours_intervals h JOIN locations l ON l.id=h.location_id WHERE l.household_id=? AND l.deleted_at IS NULL',(hid,))
+    exceptions=await db.all("SELECT e.* FROM hours_exceptions e JOIN locations l ON l.id=e.location_id WHERE l.household_id=? AND e.local_date BETWEEN ? AND date(?,'+1 day')",(hid,day.isoformat(),day.isoformat()))
+    exception_map={(e['location_id'],e['local_date']):e for e in exceptions};branches={}
+    locations_by_place=defaultdict(list);periods_by_location=defaultdict(list)
+    for loc in locations:locations_by_place[loc['restaurant_id']].append(loc)
+    for h in hours:periods_by_location[h['location_id']].append((h['start_minute'],h['end_minute']))
     for x in places:
         rid=x['id'];tried=x['initial_tried']==1 or rid in last;posterior=[]
         for person in ids:
@@ -45,8 +55,16 @@ async def recommend(db,user,context):
         rejected=sum(f['n'] for f in feedback if f['restaurant_id']==rid and f['response']=='reject' and f['reason']=='food')
         days=(day-date.fromisoformat(last[rid])).days if rid in last else None
         cd={tag:(day-date.fromisoformat(cuisine_last[tag])).days for tag in tags[rid] if tag in cuisine_last}
-        model.append(Place(rid,x['category'],frozenset(tags[rid]),x['price_high_cents'],posterior[0],posterior[1],tried,x['state'] in {'active','experimental'},x['dietary_status']=='eligible','unknown',days,x['fatigue_tau'],cd,(2+accepted)/(4+accepted+rejected)))
+        states=[]
+        for loc in locations_by_place[rid]:
+            periods=periods_by_location[loc['id']]
+            states.append((loc,opening(loc,periods,exception_map,context)))
+        status='open' if any(s=='open' for _,s in states) else ('closed' if states and all(s=='closed' for _,s in states) else 'unknown')
+        feasible=[loc for loc,s in states if s=='open'] or [loc for loc,s in states if s=='unknown' and context.get('allow_unknown_hours',True)]
+        branches[rid]=sorted(loc['id'] for loc in feasible)
+        model.append(Place(rid,x['category'],frozenset(tags[rid]),x['price_high_cents'],posterior[0],posterior[1],tried,x['state'] in {'active','experimental'},x['dietary_status']=='eligible',status,days,x['fatigue_tau'],cd,(2+accepted)/(4+accepted+rejected)))
     ctx=Context(weekday=day.weekday(),mode=context.get('mode','auto'),budget_cents=context.get('budget_cents'),exploration=context.get('exploration',.25),allow_special=context.get('allow_special',False),allow_unknown_hours=context.get('allow_unknown_hours',True),allow_unknown_price=context.get('allow_unknown_price',False),vetoes=frozenset(context.get('veto_ids',[])),day_counts=tuple(day_counts),fairness_deficit=deficit if context.get('fairness',True) else 0.)
     probs,details,excluded=distribution(model,ctx)
+    for rid,detail in details.items():detail['eligible_location_ids']=branches[rid]
     return places,{k:v for k,v in probs.items() if v>0},details,excluded
 

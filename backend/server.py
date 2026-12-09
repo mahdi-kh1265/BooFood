@@ -188,7 +188,7 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute("UPDATE sessions SET revoked_at=datetime('now') WHERE id_hash=?",(session['id_hash'],))
                 return self.respond({'ok':True},cookie='boofood_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0')
             if path=='/api/v1/restaurants' and self.command=='GET':
-                return self.respond({'restaurants':rows(db,'SELECT id,name,category,state,price_low_cents,price_high_cents,dietary_status,initial_tried,version FROM restaurants WHERE household_id=? AND deleted_at IS NULL ORDER BY name LIMIT 200',(hid,))})
+                return self.respond({'restaurants':rows(db,'SELECT id,name,category,state,price_low_cents,price_high_cents,dietary_status,initial_tried,notes,version FROM restaurants WHERE household_id=? AND deleted_at IS NULL ORDER BY name LIMIT 200',(hid,))})
             parts=path.split('/')
             if path=='/api/v1/restaurants' and self.command=='POST':
                 data=self.body();rid=uid(data.get('id'))
