@@ -54,15 +54,15 @@ Manual weekly hours are implemented with split, overnight, Sunday rollover and h
 
 ## Current implementation checkpoint
 
-33 local Python tests pass (reference, storage, grouped Worker model, backup validation/rollback, hours, deployment guard and private account provisioning). Latest source is on feat/boofood-r01. These local results do not replace Worker HTTP acceptance.
+33 Python tests pass locally and in CI. Expanded CI https://github.com/mahdi-kh1265/BooFood/actions/runs/48428580845 passed for ed554478a4f96e7a536ee4241019eeb992176d01ffd8d944e9ee1a34980b7b0f. PR #1 was merged to main as e56c6c1a9e9df723a2637a62c7b4d040de888d7bd449ee9267bb669476a7eee3. The passing run includes JavaScript syntax, dependency audit, Chromium against SQLite HTTP and Python Worker/local D1, and Worker HTTP security/import/restore checks.
 
 Added owner-only 37-row CSV import with deterministic identifiers, no invented visits/observations, and conservative provisional pricing. Added same-household core JSON backup/restore with account preservation, field/parent validation, revision checks and atomic batches. Added manual weekly-hours editor and shared persistent veto context. Added actor-and-route-scoped retry receipts, simultaneous retry and two-user collision tests. Production identifiers remain in ignored private config or encrypted build settings.
 
-The expanded Worker browser check found background data refresh could reset a journal draft during entry. A fix now preserves the draft across renders; CI is verifying it. Security/import/restore HTTP checks run after that browser flow and are not yet claimed passed.
+The expanded Worker browser check found background refresh could reset a journal draft. Persisting draft form state fixes the observed race. The new Chromium run verifies offline creation/reconnect, independent ratings and no page errors. Worker HTTP checks pass for concurrent identical requests, actor-scoped receipt collisions, CSRF/origin/cookie protection, tenant isolation, stale versions, hard filters, 37-row import with no fabricated observations, backup roundtrip and logout revocation. These remain emulator results, not production runtime measurements.
 
 ## Next required action
 
-Require a green exact-commit CI run, finish remaining security failures, then complete the prepared Cloudflare deployment. Its default build token grants broad account capabilities, so review scope before creation. Verify real Cloudflare Free CPU/latency and production account isolation before importing real private data. Provisioning source is ready but real personal keys have not been created or uploaded.
+Complete the prepared Cloudflare deployment from the green implementation now on main. Workers Free was reverified in the dashboard ($0, 100,000 requests/day, 10ms CPU). Browser control disconnected while checking narrower token options; the separate Cloudflare Chrome window is minimized and must be restored/reconnected before continuing. Its default build token grants broad account capabilities, so review scope before creation. Verify real Cloudflare Free CPU/latency and production account isolation before importing real private data. Provisioning source is ready but real personal keys have not been created or uploaded.
 
 The manual deploy workflow now checks exact-main successful CI, a verified-free-plan input and private environment secrets. It does not deploy on push or pull request. It has not yet been exercised with production credentials. See RUN_AND_DEPLOY.md for exact commands.
 
