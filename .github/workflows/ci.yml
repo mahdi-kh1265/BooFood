@@ -5,7 +5,7 @@ on:
   pull_request:
   workflow_dispatch:
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event.pull_request.head.ref || github.ref_name }}
   cancel-in-progress: true
 permissions:
   contents: read
@@ -61,15 +61,20 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: python -m pip install uv
+      - run: |
+          python -m pip install uv playwright==1.51.0
+          python -m playwright install --with-deps chromium
       - name: Test Python Worker and local D1
         working-directory: backend
         run: |
           uv run pywrangler d1 migrations apply boofood-local-test --local
+          python tests/worker_fixture.py "$RUNNER_TEMP/worker-fixture"
+          uv run pywrangler d1 execute boofood-local-test --local --file "$RUNNER_TEMP/worker-fixture/fixture.sql"
           uv run pywrangler dev --port 8788 > "$RUNNER_TEMP/worker.log" 2>&1 &
           for i in $(seq 1 60); do
             if curl -fsS http://127.0.0.1:8788/api/v1/health > "$RUNNER_TEMP/health.json"; then
               python -c 'import json,os; assert json.load(open(os.environ["RUNNER_TEMP"]+"/health.json"))["ok"]'
+              BOOFOOD_TEST_URL=http://127.0.0.1:8788 python tests/browser_test.py "$RUNNER_TEMP/worker-fixture/fixture.json"
               exit 0
             fi
             sleep 1
