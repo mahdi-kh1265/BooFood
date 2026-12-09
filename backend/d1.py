@@ -1,5 +1,4 @@
 """Asynchronous D1 adapter. Batch statements commit atomically in D1."""
-from pyodide.ffi import to_js
 
 class D1:
     def __init__(self,binding):self.binding=binding
@@ -14,5 +13,6 @@ class D1:
         return value.to_py() if value is not None and hasattr(value,'to_py') else value
     async def run(self,sql,params=()):return await self.statement(sql,params).run()
     async def batch(self,statements):
-        return await self.binding.batch(to_js([self.statement(sql,args) for sql,args in statements]))
+        prepared = [self.statement(sql,args) for sql,args in statements]
+        return await self.binding.batch(prepared)
 
