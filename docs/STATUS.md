@@ -1,5 +1,15 @@
 # BooFood implementation status
 
+## R04 corrective commissioning in progress
+
+PR #5 merged at 1f01f1da4381943dbd5c9b7288b92f369d1041dd48d2cb7e46efa0b86386a17f. Exact-head CI 48446253745 passed 49 unit tests, HTTP and Worker browser acceptance, Worker security/import/restore checks, packaging, and dependency audits. Production owner password sign-in and session persistence were observed in Chrome after the two existing accounts were provisioned. Partner sign-in and production security acceptance still need verification. Credentials have not been regenerated.
+
+The private research checkpoint converts successfully to the supported enrichment format: 37 distinct destinations, 337 menu entries, and 25 verified schedules. Import into production is pending. No synthetic meals may enter the personal household journal. Potential replacement branches remain inactive pending the user's approval.
+
+Recovered offline work adds actor-scoped IndexedDB snapshots/drafts, serialized queue flushes, a submit lock, expired-session recovery, and pending-meal export. New browser tests cover page closure/reopening offline, draft persistence, pending-write restart, and concurrent flush triggers. This branch is awaiting exact-commit browser CI; these additions are not yet production-verified.
+
+Release remains blocked on measured Free-tier CPU headroom. Prior production authentication samples were 16–61ms CPU; success responses do not establish quota compatibility. The corrective assignment requires Python profiling and equivalent minimal TypeScript benchmarks, preserving the database, credentials, API and mathematical reference. No paid capacity or weakened security is authorized.
+
 ## Verified milestone — R04 authentication
 
 PR #3 merged at ec0a14dd0cb5983546c763838ad4a818049c27c2949b38caad9dc172a77f1e7e.
@@ -15,7 +25,7 @@ Actual production CPU samples for two synthetic invalid-login exchanges: begin 6
 
 Read-only production counts before account setup: zero households, users, restaurants and visits.
 No private preferences or credentials are included in source, test fixtures or CI.
-Two distinct strong passwords and a hashed bootstrap SQL file were generated in an ignored local folder. The SQL was executed against a fresh local schema and both password/SCRAM exchanges were verified. The user completed production provisioning. A read-only query confirmed boo1/owner and boo2/member both have SCRAM records. Successful live sign-in has not yet been tested. No successful production user sign-in is claimed.
+Two distinct strong passwords and a hashed bootstrap SQL file were generated in an ignored local folder. The SQL was executed against a fresh local schema and both password/SCRAM exchanges were verified. Production provisioning requires the final manual credential-creation step; it has not been executed. No successful production user sign-in is claimed.
 
 ## Remaining commissioning work
 
@@ -27,7 +37,3 @@ Two distinct strong passwords and a hashed bootstrap SQL file were generated in 
 - Physical iPhone/Android testing by the user.
 
 The canonical mathematical engine is preserved. The bounded 100-paired-rating EWMA approximation and deferred travel/vendor optimization remain documented limits. No fabricated visits, ratings or dietary certifications may be imported.
-
-## Catalog milestone under integration validation
-
-Local 49-test suite passes. Adds sourced profiles, branch metadata and schedule editing, curated menu viewing/editing with dietary notes, owner-only researched-JSON import, known-closure exclusion, cuisine delimiter correction, and backup v2 including all new facts. Legacy v1 restore previews explicitly flag missing metadata. Browser tests now cover mobile menu editing and escaped descriptions; Worker tests cover fact import, stale edits and tenant boundaries. Exact-commit CI and production deployment of this milestone are pending. No real restaurant data is included in the public source.
