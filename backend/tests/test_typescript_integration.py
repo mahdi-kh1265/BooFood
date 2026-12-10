@@ -4,6 +4,8 @@ from datetime import date,timedelta
 from pathlib import Path
 from storage import migrate
 from worker_model import recommend
+from catalog_import import prepare
+from catalog_details import enrichment
 import test_cross_language as core_tests
 
 def uid(text):return str(uuid.uuid5(uuid.NAMESPACE_URL,'boofood-synthetic-ts:'+text))
@@ -14,9 +16,18 @@ class Adapter:
 class TypeScriptIntegrationTests(unittest.TestCase):
     def run_node(self,cases):
         runner=Path(__file__).resolve().parents[2]/'worker-ts'/'integration-runner.mjs'
-        result=subprocess.run([shutil.which('node') or 'node','--experimental-strip-types',str(runner)],input=json.dumps(cases),text=True,capture_output=True,timeout=60)
+        result=subprocess.run([shutil.which('node') or 'node','--experimental-strip-types',str(runner)],input=json.dumps(cases),text=True,encoding='utf-8',capture_output=True,timeout=60)
         self.assertEqual(result.returncode,0,result.stderr)
         return json.loads(result.stdout)
+    def test_catalog_identity_and_enrichment_parity(self):
+        hid=uid('household');people=[uid('owner'),uid('member')]
+        rows=[dict(id='synthetic-'+str(i),name='Synthetic café '+str(i),category='cake' if i==36 else 'fast',state='active',tried_confirmed='yes' if i%2 else 'unknown',price_low_cents='1010',price_high_cents='1515',cuisines='synthetic',notes='Synthetic note فارسی',user1_target='0.7',user2_target='0.4') for i in range(37)]
+        tables,summary=prepare(rows,hid,people);existing=[x['id'] for x in tables['restaurants']]
+        entries=[dict(source_id=row['id'],profile=dict(official_name=row['name'],operating_status='operating',source_url='https://example.com/menu'),locations=[dict(key='primary-location',label='Synthetic branch',intervals=[[0,10080]],verified_at='2026-12-09',source_kind='official')],menu_items=[dict(key='item-'+str(j),name='Synthetic item '+str(j),price_cents=None if j==0 else 1200+j*25,location_key='primary-location',suitability='confirm',source_url='https://example.com/menu') for j in range(10 if i<4 else 9)]) for i,row in enumerate(rows)]
+        data={'entries':entries};enriched=enrichment(data,hid,set(existing));locations=[x['id'] for x in enriched[0]['locations']]
+        expected=[[tables,summary],enriched,enrichment(data,hid,set(existing),set(locations))]
+        actual=self.run_node([dict(action='catalog',rows=rows,hid=hid,people=people),dict(action='enrichment',data=data,hid=hid,existing=existing),dict(action='enrichment',data=data,hid=hid,existing=existing,existing_locations=locations)])
+        self.assertEqual(actual,json.loads(json.dumps(expected)))
     def test_existing_journal_receipt_hashes(self):
         cases=[];expected=[]
         for n in [None,0,1,2000,0.25,.0001,.00001,.000001,1e-7,1e21]:
@@ -64,3 +75,4 @@ class TypeScriptIntegrationTests(unittest.TestCase):
             actual=self.run_node(cases)
         comparison=core_tests.CrossLanguageTests()
         comparison.assertClose(expected,actual)
+

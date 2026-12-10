@@ -50,6 +50,10 @@ try{
   detail=await ok('/restaurants/'+rid+'/details');const loc=detail.locations[0];
   await ok('/locations/'+loc.id,'PUT',{op_id:op(),expected_version:loc.version,label:'Synthetic reviewed branch',address:'Synthetic address',map_url:null,website_url:'https://example.com',menu_url:null,phone:'',hours_source_url:'https://example.com/hours',source_kind:'official',uncertainty:'',schedule:{known:true,checked_at:'2026-12-09',intervals:[[0,10080]]}});
   const exported=await ok('/export');assert.equal(exported.backup.version,2);assert(!('sessions'in exported.backup.tables));
+  const legacy=structuredClone(exported.backup);legacy.version=1;for(const table of ['restaurant_profiles','location_details','menu_items'])delete legacy.tables[table];
+  const legacyPreview=await ok('/import/validate','POST',{op_id:op(),backup:legacy});assert.equal(legacyPreview.summary.legacy_metadata_missing,true);
+  await ok('/import/commit','POST',{op_id:op(),backup:legacy,confirm:true,expected_revision:legacyPreview.revision});
+  assert.equal((await ok('/restaurants/'+rid+'/details')).menu_items.length,0);
   const validated=await ok('/import/validate','POST',{op_id:op(),backup:exported.backup});
   await ok('/import/commit','POST',{op_id:op(),backup:exported.backup,confirm:true,expected_revision:validated.revision});
   const after=await ok('/export');assert.deepEqual(after.backup,exported.backup);
@@ -76,3 +80,4 @@ try{
   await ok('/auth/logout','POST');assert.equal((await request('/me')).status,401);
   console.log('Full synthetic API integration: journal retries, independent ratings, correction/delete replay, choices, menu/profile/hours CRUD, compatible backup/restore, owner and tenant authorization, CSRF/logout: PASS');
 }finally{binding.close()}
+
