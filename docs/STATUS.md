@@ -1,39 +1,51 @@
 # BooFood implementation status
 
-## R04 corrective commissioning in progress
+## Production state
 
-PR #5 merged at 1f01f1da4381943dbd5c9b7288b92f369d1041dd48d2cb7e46efa0b86386a17f. Exact-head CI 48446253745 passed 49 unit tests, HTTP and Worker browser acceptance, Worker security/import/restore checks, packaging, and dependency audits. Production owner password sign-in and session persistence were observed in Chrome after the two existing accounts were provisioned. Partner sign-in and production security acceptance still need verification. Credentials have not been regenerated.
+The Python Worker remains the production runtime. No runtime migration, password replacement, paid plan, or billing upgrade has been performed.
 
-The private research checkpoint converts successfully to the supported enrichment format: 37 distinct destinations, 337 menu entries, and 25 verified schedules. Import into production is pending. No synthetic meals may enter the personal household journal. Potential replacement branches remain inactive pending the user's approval.
+PR #6 merged at 16267dfb014d31d5275c71c16b76d398d1e390a8a09731fb6988860492c7f200 after exact-head CI 48450995076 passed all 49 unit tests, HTTP/Chromium and Python Worker/local D1 acceptance, security/import/restore checks, packaging and dependency audits. The updated production owner interface and its existing session were verified in Chrome after deployment.
 
-Recovered offline work adds actor-scoped IndexedDB snapshots/drafts, serialized queue flushes, a submit lock, expired-session recovery, and pending-meal export. New browser tests cover page closure/reopening offline, draft persistence, pending-write restart, and concurrent flush triggers. This branch is awaiting exact-commit browser CI; these additions are not yet production-verified.
+Both existing personal accounts were provisioned previously. Production owner sign-in and session persistence are verified. Production partner password sign-in, account switching and complete production security acceptance remain unverified. Existing credentials are preserved in the private local account file; do not regenerate them.
 
-Release remains blocked on measured Free-tier CPU headroom. Prior production authentication samples were 16–61ms CPU; success responses do not establish quota compatibility. The corrective assignment requires Python profiling and equivalent minimal TypeScript benchmarks, preserving the database, credentials, API and mathematical reference. No paid capacity or weakened security is authorized.
+## Private catalog and backup
 
-## Verified milestone — R04 authentication
+The original private seed and researched enrichment were imported through the authenticated owner interface. A downloaded production version-2 backup was validated locally:
 
-PR #3 merged at ec0a14dd0cb5983546c763838ad4a818049c27c2949b38caad9dc172a77f1e7e.
-CI 48440583574 passed 40 unit tests, HTTP/Chromium acceptance against SQLite and Python Worker/local D1, Worker security/import/restore checks, packaging and dependency audits (no known vulnerabilities). These are synthetic tests, not production household validation.
+- Exactly 37 original destinations, 337 menu entries, 37 branches and 25 verified weekly schedules.
+- All 28 supplied subjective preference records preserved; restaurant identifiers and original notes match the private seed.
+- Zero actual visits and zero ratings. An existing shared decision is not a visit.
+- Two destinations have reviewed non-pork choices and are eligible; other dietary states remain explicitly unknown until reviewed. Original notes were preserved and review notes appended. A production recommendation roll succeeded.
+- The dessert-only destination remains in the separate cake category.
+- The destination requiring non-pork choices retains eight individually sourced menu entries requiring ingredient confirmation.
+- The closed Minneapolis destinations have temporary/permanent closure flags. Replacement branches are not activated.
+- Backup restoration into a local validation database and repeated enrichment preserved restaurants, notes, preferences, menus and schedules without duplicates.
 
-Cloudflare build c3d7406c-348f-4c0d-b204-d6da9e537f5c succeeded; version bb7e3d9c is 100% Ready. Production D1 is bound. Workers Free is still the current $0 plan. No billing upgrade was enabled. Physical phone installation is deferred.
+The private backup is saved outside tracked source. Prices without verified source amounts remain unknown; 12 weekly schedules remain unverified. Initial restaurant budget estimates retain the documented provisional 30% buffer. Public menus are not dietary certification. Research and backup data must never be committed.
 
-PR #4 merged at 5ef9082215d768d78708745aab5dd97e7fac316e95cc4d269bfc1f0f8a5b1f7f. CI 48443127703 passed 41 unit tests and both browser/security paths. Cloudflare build 22411a75-5037-4d6a-94e8-901c15336096 deployed the content-versioned scripts. A live browser reload confirmed both versioned script URLs and an invalid login completed the SCRAM begin/finish exchange with HTTP 401 and the expected generic error, without a Worker exception. Successful real-user login remains pending account provisioning.
+## Journal reliability
 
-Actual production CPU samples for two synthetic invalid-login exchanges: begin 61ms/388ms wall and 41ms/259ms wall; finish 26ms/137ms wall and 16ms/141ms wall. All invocation outcomes were ok, but CPU is above the Free plan's stated 10ms allowance. This is an unresolved deployment acceptance issue, not verified CPU headroom or a percentile. Do not enable paid capacity. Temporary live logs were paused and closed.
+Production includes actor-scoped IndexedDB snapshots and drafts, preservation of the existing queue on database upgrade, serialized foreground queue flushing, duplicate-submit prevention, expired-session reauthentication without queue deletion, and private pending-meal export.
 
-## Current private-data state
+Chromium tests cover unsaved draft refresh/restart, offline page closure/reopening, multiple durable queued entries across a page restart, lost cookies and reauthentication, switching accounts without flushing another actor's queue, reconnection, lost-response retry, independent ratings, concurrent flush triggers, and basic service-worker control. Worker security tests cover operation-id idempotency, stale edits, own ratings, tenant scoping and backup round trips. These are isolated synthetic emulator tests.
 
-Read-only production counts before account setup: zero households, users, restaurants and visits.
-No private preferences or credentials are included in source, test fixtures or CI.
-Two distinct strong passwords and a hashed bootstrap SQL file were generated in an ignored local folder. The SQL was executed against a fresh local schema and both password/SCRAM exchanges were verified. Production provisioning requires the final manual credential-creation step; it has not been executed. No successful production user sign-in is claimed.
+Remaining release checks include real production session expiry/rate limiting, service-worker upgrades and redeployment with pending entries, and browser verification of both production accounts. Historical edits/deletions and posterior replay pass synthetic SQL/API integration tests. Never create synthetic meals in the personal household.
 
-## Remaining commissioning work
+## CPU correction and parity work
 
-- Production authentication success, rejection, session/CSRF checks and actual CPU measurements.
-- Private boo1/boo2 accounts and secure local password delivery.
-- Research/import 37 approved restaurants, official source coverage, menus, hours and editing.
-- Offline restart, account switching, pending-entry recovery and journal concurrency.
-- Production backup/restore, privacy scan and final run/deploy instructions.
-- Physical iPhone/Android testing by the user.
+The reported production authentication CPU samples remain 61, 41, 26 and 16ms. A later production dashboard summary showed 21ms CPU. These do not satisfy the Free-tier allowance or establish p95 headroom.
 
-The canonical mathematical engine is preserved. The bounded 100-paired-rating EWMA approximation and deferred travel/vendor optimization remain documented limits. No fabricated visits, ratings or dietary certifications may be imported.
+PR #7 contains isolated Python and TypeScript diagnostic workloads for baseline request handling, SHA/HMAC primitives, seven sequential D1 bridge calls and their combination. They use a separate empty benchmark database. The auth-equivalent workload approximates primitive/bridge counts; it is not full authentication or the production SQL workload.
+
+The production-account benchmark comparison completed on December 9, 2026, using 400 requests per runtime and a separate empty D1 database. Cloudflare invocation logs were correlated by Ray ID with browser timings. Warm p95 CPU was Python 5ms baseline / 4ms crypto / 31ms seven D1 calls / 29ms combined; TypeScript 0ms / 1ms / 6ms / 8ms respectively. One Python combined request failed with an enforced CPU-limit outcome. See [runtime measurements](RUNTIME_MEASUREMENTS.md) for latency, maxima, sample counts and first-observed invocation caveats.
+
+Differential profiling isolates substantial Python/D1 bridge cost: the seven-call Python workload adds approximately 26ms beyond the empty handler, compared with 6ms for TypeScript. Crypto primitives do not explain the overhead. This supports the authorized TypeScript migration. The combined TypeScript baseline still exceeds the ordinary endpoint target, so batching and production endpoint optimization remain necessary. The complete TypeScript API port is written, including journal operations, shared choices, restaurant/profile/menu/branch editing, seed/enrichment imports, and version-1/2 backup compatibility. Python is still serving production while the port is validated.
+
+The TypeScript mathematical core matches the canonical Python core across 84 deterministic scenarios including posterior parameters, fairness, fatigue, hard constraints and sampling. An additional 84 deterministic complete SCRAM transcripts match Scramp, covering valid proofs, bad proofs, nonce/channel-binding mismatches, fake records and credential-version changes. The existing browser protocol, 600,000-iteration client KDF and verifier format are preserved; native constant-time comparison is required. These ports are not yet serving production.
+
+Local validation now passes 59 tests, including complete synthetic API/SQLite checks, a full-size 37-destination/337-menu import with repeat preservation, 126 SQL-backed recommendation scenarios spanning edits/deletions/hours, and legacy journal receipt hash parity. Exact-head CI 48469347633 passed for measured milestone b5047377233370a487d0525be56bb1fe1e8348a5722275cc59a26daa95004e13. CI 48472667128 passed all three jobs for 97567cfe8ac0298e58d8197b7982b8bc629677d4bee4e039c5af8dc766d9b8a8, including the dedicated TypeScript/local-D1 browser/security/import/restore suite and expanded offline scenarios. The final catalog identity/legacy-backup checks and updated deployment instructions require one final exact-head CI run. The already-merged offline changes are carried forward from production main.
+
+Release acceptance remains incomplete until measured ordinary-endpoint p95 CPU is below 7ms, authentication and journal/security acceptance are complete, and production browser checks pass. Physical iPhone/Android installation is deferred to the user. Advanced recommendation research, predictive pricing, discovery and elaborate analytics remain out of scope.
+
+The batched TypeScript follow-up measured p95 CPU 1ms for D1 and 2ms for D1 plus crypto, maximum 3ms, zero errors in 200 requests. See the measurement report for wall/client latency and first-observed caveats. This is synthetic headroom, not yet a claim about ordinary production endpoints.
+

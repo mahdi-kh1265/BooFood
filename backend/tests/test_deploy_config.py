@@ -12,3 +12,11 @@ class DeploymentGuardTests(unittest.TestCase):
         self.assertEqual(source['d1_databases'][0]['database_name'],'local')
         self.assertEqual(out['d1_databases'][0]['database_id'],id)
         self.assertEqual(out['d1_databases'][0]['binding'],'DB')
+
+    def test_existing_build_pipeline_targets_typescript_only(self):
+        base={'main':'runtime/worker.py','base_dir':'runtime','python_modules':{'exclude':[]},'compatibility_flags':['python_workers']}
+        out=render(base,{'BOOFOOD_FREE_CONFIRMED':'yes','BOOFOOD_D1_ID':str(uuid.uuid4())})
+        self.assertEqual(out['main'],'../worker-ts/index.ts')
+        self.assertEqual(out['compatibility_flags'],[])
+        self.assertNotIn('base_dir',out);self.assertNotIn('python_modules',out)
+        self.assertEqual(base['main'],'runtime/worker.py')

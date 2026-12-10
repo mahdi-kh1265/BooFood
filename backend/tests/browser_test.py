@@ -95,6 +95,35 @@ with sync_playwright() as p:
     # meal. The server also enforces operation-id idempotency.
     page.evaluate('Promise.all([sync(),sync(),sync()])')
     assert page.get_by_text('Synthetic offline entry',exact=True).count()==1
+    # A service-worker update plus a temporary API outage must preserve the
+    # same durable operation until a foreground retry receives its receipt.
+    def unavailable_during_deploy(route):
+        if route.request.method=='POST':route.fulfill(status=503,content_type='application/json',body='{"error":{"message":"Synthetic redeploy outage"}}')
+        else:route.continue_()
+    a.route('**/api/v1/visits',unavailable_during_deploy)
+    page.get_by_label('Kind',exact=True).select_option('home')
+    page.get_by_label('Place',exact=True).select_option('')
+    page.get_by_label('Note',exact=True).fill('Synthetic service worker upgrade entry')
+    page.get_by_role('button',name='Save actual meal',exact=True).click()
+    page.get_by_text('1 journal entry pending sync.',exact=True).wait_for()
+    page.evaluate("""async () => {
+      const registration=await navigator.serviceWorker.register('/sw.js?synthetic-upgrade=1',{scope:'/'});
+      const worker=registration.installing||registration.waiting;
+      if(worker&&!['installed','activated'].includes(worker.state))await new Promise((resolve,reject)=>{
+        const timer=setTimeout(()=>reject(Error('Service worker installation timed out')),20000);
+        worker.addEventListener('statechange',()=>{if(['installed','activated'].includes(worker.state)){clearTimeout(timer);resolve()}});
+      });
+    }""")
+    page.close();page=a.new_page();page.on('pageerror',lambda e:errors.append(str(e)))
+    page.goto(BASE+'/');page.get_by_role('button',name='Journal',exact=True).click()
+    page.get_by_text('1 journal entry pending sync.',exact=True).wait_for()
+    assert len(page.evaluate('queued()'))==1
+    assert 'synthetic-upgrade=1' in page.evaluate('navigator.serviceWorker.ready.then(r=>r.active.scriptURL)')
+    a.unroute('**/api/v1/visits',unavailable_during_deploy)
+    page.evaluate('sync()')
+    page.get_by_text('Synthetic service worker upgrade entry',exact=True).wait_for()
+    assert page.get_by_text('Synthetic service worker upgrade entry',exact=True).count()==1
+    assert len(page.evaluate('queued()'))==0
     page.get_by_role('button',name='Places',exact=True).click()
     page.get_by_label('Name',exact=True).fill('Synthetic Added')
     page.get_by_role('button',name='Save place',exact=True).click()
@@ -116,6 +145,12 @@ with sync_playwright() as p:
         page.get_by_role('dialog').get_by_text('$12.75',exact=True).wait_for()
         assert page.get_by_role('dialog').evaluate('(el)=>el.scrollWidth<=el.clientWidth')
         page.get_by_role('button',name='Close restaurant details',exact=True).click()
+    if BASE=='https://localhost:8788':
+        diagnostic=a.new_page();diagnostic.goto(BASE+'/commissioning.html')
+        diagnostic.get_by_label('Samples per endpoint',exact=True).fill('1')
+        diagnostic.get_by_role('button',name='Run application checks',exact=True).click()
+        diagnostic.get_by_text('Finished 7 read-only requests; 0 errors. CPU still requires Cloudflare logs.',exact=True).wait_for()
+        assert diagnostic.get_by_role('button',name='Download measurements',exact=True).is_enabled()
     assert not errors,errors
     print('Chromium acceptance: two accounts, unauthorized access, shared choice, persisted visit, independent ratings, refresh, offline sync, catalog add, mobile width, no page errors: PASS')
     browser.close()
