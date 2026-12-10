@@ -29,6 +29,11 @@ class WorkerModelTests(unittest.TestCase):
         self.assertNotIn(self.ids[3],m)
         self.assertEqual(self.distribution(budget_cents=1999)[0][1],{})
         self.assertEqual(self.distribution(allow_unknown_hours=False)[0][1],{})
+    def test_known_closure_is_hard_excluded(self):
+        self.db.execute("INSERT INTO restaurant_profiles(restaurant_id,household_id,operating_status) VALUES(?,?,'permanently_closed')",(self.ids[0],self.hid))
+        self.assertNotIn(self.ids[0],self.distribution()[0][1])
+        self.db.execute("UPDATE restaurant_profiles SET operating_status='operating'")
+        self.assertIn(self.ids[0],self.distribution()[0][1])
     def test_actual_rating_and_delete_recompute(self):
         before=self.distribution()[0][2][self.ids[0]]['utility']
         vid=str(uuid.uuid4())
@@ -44,4 +49,3 @@ class WorkerModelTests(unittest.TestCase):
             self.db.execute("INSERT INTO visits(id,household_id,restaurant_id,meal_kind,local_date,created_by,created_at) VALUES(?,?,?,'dinner','2026-12-12',?,datetime('now'))",(vid,self.hid,self.ids[0],self.people[0]))
             for p in self.people:self.db.execute("INSERT INTO ratings(household_id,visit_id,user_id,stars,updated_at) VALUES(?,?,?,4,datetime('now'))",(self.hid,vid,p))
         _,returned=self.distribution();self.assertLess(returned,125)
-

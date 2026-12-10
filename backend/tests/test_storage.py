@@ -43,7 +43,8 @@ class StorageTests(unittest.TestCase):
         return headers.get('Set-Cookie').split(';')[0],data['csrf']
     def test_schema_and_sessions(self):
         db=init(server.DB_PATH)
-        self.assertEqual(db.execute("SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchone()[0],25)
+        self.addCleanup(db.close)
+        self.assertEqual(db.execute("SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchone()[0],28)
         self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(),[])
         db.close()
         self.assertEqual(self.call('/restaurants')[0],401)

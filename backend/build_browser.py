@@ -18,13 +18,14 @@ def version_shell(public):
     """Version script URLs so an older cache cannot serve incompatible code."""
     index=public/'index.html'
     text=index.read_text(encoding='utf-8')
-    for name in ['app.js','auth.bundle.js']:
+    names=list(dict.fromkeys(re.findall(r'(?:src|href)="/([A-Za-z0-9_.-]+\.(?:js|css))(?:\?[^\"]*)?"',text)))
+    for name in names:
         digest=hashlib.sha256((public/name).read_bytes()).hexdigest()[:16]
-        text=re.sub(r'src="/'+re.escape(name)+r'(?:\?[^"]*)?"', 'src="/'+name+'?v='+digest+'"',text)
+        text=re.sub(r'((?:src|href)="/'+re.escape(name)+r')(?:\?[^"]*)?"', lambda m:m[1]+'?v='+digest+'"',text)
     index.write_text(text,encoding='utf-8')
     sw=public/'sw.js'
     worker=sw.read_text(encoding='utf-8')
-    for name in ['app.js','auth.bundle.js']:
+    for name in names:
         digest=hashlib.sha256((public/name).read_bytes()).hexdigest()[:16]
         worker=re.sub(r"'/" + re.escape(name) + r"(?:\?[^']*)?'", "'/"+name+"?v="+digest+"'",worker)
     revision=hashlib.sha256(text.encode()).hexdigest()[:16]

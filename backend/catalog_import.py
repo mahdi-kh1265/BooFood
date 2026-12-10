@@ -1,5 +1,6 @@
 """Validate the private handoff format without shipping any private rows."""
 import math
+import re
 import uuid
 
 def prepare(rows,hid,users):
@@ -30,7 +31,7 @@ def prepare(rows,hid,users):
         tables['restaurants'].append({'id':rid,'household_id':hid,'name':name.strip(),'category':category,'state':state,'price_low_cents':low,'price_high_cents':high,'dietary_status':'unknown','notes':notes,'fatigue_tau':{'fast':2,'casual':4,'friday':6,'date':10,'special':21,'cake':3}[category],'version':1,'deleted_at':None,'initial_tried':tried})
         rawtags=row.get('cuisines','')
         if not isinstance(rawtags,str) or len(rawtags)>200:raise ValueError('Invalid cuisine tags')
-        for tag in set(x.strip().lower() for x in rawtags.split('|') if x.strip()):
+        for tag in set(x.strip().lower() for x in re.split(r'[;|]',rawtags) if x.strip()):
             cid=str(uuid.uuid5(uuid.NAMESPACE_URL,'boofood/cuisine/'+tag))
             if cid not in tags:tables['cuisines'].append({'id':cid,'label':tag});tags.add(cid)
             tables['restaurant_cuisines'].append({'restaurant_id':rid,'cuisine_id':cid})
@@ -53,4 +54,3 @@ def statements(tables):
         columns=list(rows[0]);select=','.join("json_extract(value,'$."+name+"')" for name in columns)
         result.append(('INSERT OR IGNORE INTO '+table+'('+','.join(columns)+') SELECT '+select+' FROM json_each(?)',(json.dumps(rows,allow_nan=False),)))
     return result
-

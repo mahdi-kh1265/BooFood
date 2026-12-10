@@ -18,6 +18,7 @@ from catalog_import import prepare as prepare_catalog,statements as catalog_stat
 from hours import validate_schedule,validate_arrival
 from passwords import username
 from scram_auth import first_username,server as scram_server,finish as scram_finish
+from catalog_details import profile as check_profile,menu as check_menu,branch as check_branch,enrichment as prepare_enrichment,statements as enrichment_statements,PROFILE,MENU,BRANCH
 
 HEADERS={
     'Content-Type':'application/json; charset=utf-8',
@@ -160,7 +161,7 @@ class Default(WorkerEntrypoint):
             if method not in {'GET','HEAD'} and not hmac.compare_digest(request.headers.get('X-CSRF-Token') or '',digest('csrf:'+raw)):raise Error('CSRF token required',403)
             user['_mutation_path']=method+':'+path
             if method in {'POST','PUT','PATCH','DELETE'} and path!='/api/v1/auth/logout' and not path.startswith('/api/v1/sessions/'):
-                parsed=await body(request,1000000 if path.startswith('/api/v1/import/') else 65536)
+                parsed=await body(request,1000000 if path.startswith(('/api/v1/import/','/api/v1/catalog/')) else 65536)
                 request=BufferedRequest(parsed)
                 if parsed.get('op_id'):
                     op=ident(parsed['op_id']);old=await db.first('SELECT * FROM mutation_receipts WHERE household_id=? AND op_id=? AND actor_id=?',(hid,op,actor))
@@ -168,6 +169,78 @@ class Default(WorkerEntrypoint):
                         if old['actor_id']!=actor or old['payload_hash']!=payload_digest(user,parsed):raise Error('Operation identifier reused',409)
                         return reply(json.loads(old['response_json']))
             if path=='/api/v1/me' and method=='GET':return reply({'id':actor,'household_id':hid,'name':user['display_name'],'role':user['role'],'revision':user['revision'],'csrf':digest('csrf:'+raw)})
+            catalog_parts=path.split('/')
+            if len(catalog_parts)==5 and catalog_parts[3]=='locations' and method=='PUT':
+                lid=ident(catalog_parts[4]);data=await body(request);op=ident(data.get('op_id'));version=data.get('expected_version');check(type(version) is int and version>=1)
+                check(set(data)<=set(BRANCH)|{'op_id','expected_version','schedule'})
+                before=await db.first('SELECT l.* FROM locations l JOIN restaurants r ON r.id=l.restaurant_id AND r.household_id=l.household_id WHERE l.id=? AND l.household_id=? AND l.deleted_at IS NULL AND r.deleted_at IS NULL',(lid,hid))
+                if not before:raise Error('Branch missing',404)
+                value=check_branch({k:data.get(k) for k in BRANCH});rid=before['restaurant_id']
+                location_columns=['label','address','map_url','website_url','menu_url'];detail_columns=['phone','hours_source_url','source_kind','uncertainty']
+                commands=[guard(op,'SELECT EXISTS(SELECT 1 FROM locations WHERE id=? AND household_id=? AND version=? AND deleted_at IS NULL)',(lid,hid,version)),('UPDATE locations SET '+','.join(k+'=?' for k in location_columns)+',version=version+1 WHERE id=? AND household_id=?',(*[value[k] for k in location_columns],lid,hid)),('INSERT INTO location_details(location_id,household_id,'+','.join(detail_columns)+') VALUES('+','.join('?' for _ in range(len(detail_columns)+2))+') ON CONFLICT(location_id) DO UPDATE SET '+','.join(k+'=excluded.'+k for k in detail_columns)+',version=location_details.version+1',(lid,hid,*[value[k] for k in detail_columns])),('UPDATE restaurants SET version=version+1 WHERE id=? AND household_id=?',(rid,hid))]
+                if 'schedule' in data:
+                    schedule=data['schedule'];check(isinstance(schedule,dict) and set(schedule)<={'known','checked_at','intervals'} and type(schedule.get('known')) is bool)
+                    checked=schedule.get('checked_at') if schedule['known'] else None
+                    if schedule['known']:check(isinstance(checked,str));date.fromisoformat(checked)
+                    periods=validate_schedule(schedule.get('intervals',[]));rows=[{'id':str(uuid.uuid5(uuid.NAMESPACE_URL,lid+'/'+str(a)+'/'+str(b))),'location_id':lid,'start_minute':a,'end_minute':b} for a,b in periods]
+                    commands.extend([('UPDATE locations SET hours_checked_at=? WHERE id=? AND household_id=?',(checked,lid,hid)),('UPDATE location_details SET verified_at=? WHERE location_id=? AND household_id=?',(checked,lid,hid)),('DELETE FROM hours_intervals WHERE location_id=?',(lid,)),("INSERT INTO hours_intervals(id,location_id,start_minute,end_minute) SELECT json_extract(value,'$.id'),json_extract(value,'$.location_id'),json_extract(value,'$.start_minute'),json_extract(value,'$.end_minute') FROM json_each(?)",(json.dumps(rows),))])
+                return reply(await mutation(db,user,data,commands,{'id':lid,'version':version+1}))
+            if path in {'/api/v1/catalog/enrichment/validate','/api/v1/catalog/enrichment/commit'} and method=='POST':
+                if user['role']!='owner':raise Error('Owner account required',403)
+                data=await body(request);existing={x['id'] for x in await db.all('SELECT id FROM restaurants WHERE household_id=? AND deleted_at IS NULL',(hid,))};existing_locations={x['id'] for x in await db.all('SELECT id FROM locations WHERE household_id=?',(hid,))}
+                tables,summary=prepare_enrichment(data,hid,existing,existing_locations)
+                if path.endswith('/validate'):return reply({'summary':summary,'revision':user['revision']})
+                check(data.get('confirm') is True);revision=data.get('expected_revision');check(type(revision) is int);op=ident(data.get('op_id'))
+                return reply(await mutation(db,user,data,[guard(op,'SELECT EXISTS(SELECT 1 FROM households WHERE id=? AND revision=?)',(hid,revision))]+enrichment_statements(tables),{'imported':summary}))
+            if len(catalog_parts)==6 and catalog_parts[3]=='restaurants' and catalog_parts[5]=='details' and method=='GET':
+                rid=ident(catalog_parts[4]);restaurant=await db.first('SELECT * FROM restaurants WHERE household_id=? AND id=? AND deleted_at IS NULL',(hid,rid))
+                if not restaurant:raise Error('Place missing',404)
+                value=await db.first('SELECT * FROM restaurant_profiles WHERE household_id=? AND restaurant_id=?',(hid,rid))
+                locations=await db.all('SELECT l.*,d.phone,d.hours_source_url,d.source_kind,d.uncertainty,d.version details_version FROM locations l LEFT JOIN location_details d ON d.location_id=l.id AND d.household_id=l.household_id WHERE l.household_id=? AND l.restaurant_id=? AND l.deleted_at IS NULL',(hid,rid))
+                intervals=await db.all('SELECT h.* FROM hours_intervals h JOIN locations l ON l.id=h.location_id WHERE l.household_id=? AND l.restaurant_id=? AND l.deleted_at IS NULL',(hid,rid))
+                exceptions=await db.all('SELECT e.* FROM hours_exceptions e JOIN locations l ON l.id=e.location_id WHERE l.household_id=? AND l.restaurant_id=?',(hid,rid))
+                items=await db.all('SELECT * FROM menu_items WHERE household_id=? AND restaurant_id=? AND deleted_at IS NULL ORDER BY vendor,category,name LIMIT 100',(hid,rid))
+                visits_summary=await db.first("SELECT COUNT(*) count,MAX(local_date) last_visit FROM visits WHERE household_id=? AND restaurant_id=? AND deleted_at IS NULL AND meal_kind='dinner'",(hid,rid))
+                counts=await db.all("SELECT r.user_id,r.stars,COUNT(*) n FROM ratings r JOIN visits v ON v.id=r.visit_id AND v.household_id=r.household_id WHERE v.household_id=? AND v.restaurant_id=? AND v.deleted_at IS NULL AND v.meal_kind='dinner' GROUP BY r.user_id,r.stars",(hid,rid))
+                priors=await db.all('SELECT * FROM prior_preferences WHERE household_id=? AND restaurant_id=?',(hid,rid));people=await db.all('SELECT id,display_name FROM users WHERE household_id=? AND active=1',(hid,));preferences=[]
+                from model import Posterior
+                for person in people:
+                    prior=next((x for x in priors if x['user_id']==person['id']),None);posterior=Posterior.prior(prior['target'] if prior else .5,prior['strength'] if prior else (4 if restaurant['initial_tried']==1 else 2));observations=0
+                    for count in counts:
+                        if count['user_id']==person['id']:posterior=posterior.observe(count['stars'],count['n']);observations+=count['n']
+                    preferences.append({'name':person['display_name'],'own':person['id']==actor,'mean':posterior.mean,'variance':posterior.variance,'observations':observations})
+                return reply({'restaurant':restaurant,'profile':value,'locations':locations,'intervals':intervals,'exceptions':exceptions,'menu_items':items,'visits':visits_summary,'preferences':preferences})
+            if len(catalog_parts)==6 and catalog_parts[3]=='restaurants' and catalog_parts[5]=='profile' and method=='PUT':
+                rid=ident(catalog_parts[4]);data=await body(request);op=ident(data.get('op_id'));version=data.get('expected_version');check(type(version) is int and version>=0)
+                if not await db.first('SELECT 1 FROM restaurants WHERE id=? AND household_id=? AND deleted_at IS NULL',(rid,hid)):raise Error('Place missing',404)
+                value=check_profile({k:v for k,v in data.items() if k in PROFILE});check(set(data)<=set(PROFILE)|{'op_id','expected_version'})
+                if version==0:
+                    commands=[guard(op,'SELECT NOT EXISTS(SELECT 1 FROM restaurant_profiles WHERE restaurant_id=?)',(rid,)),('INSERT INTO restaurant_profiles(restaurant_id,household_id,'+','.join(PROFILE)+') VALUES('+','.join('?' for _ in range(len(PROFILE)+2))+')',(rid,hid,*[value[k] for k in PROFILE]))]
+                else:
+                    commands=[guard(op,'SELECT EXISTS(SELECT 1 FROM restaurant_profiles WHERE restaurant_id=? AND household_id=? AND version=?)',(rid,hid,version)),('UPDATE restaurant_profiles SET '+','.join(k+'=?' for k in PROFILE)+',version=version+1 WHERE restaurant_id=? AND household_id=?',(*[value[k] for k in PROFILE],rid,hid))]
+                return reply(await mutation(db,user,data,commands,{'id':rid,'version':version+1}))
+            menu_create=len(catalog_parts)==6 and catalog_parts[3]=='restaurants' and catalog_parts[5]=='menu-items' and method=='POST'
+            menu_edit=len(catalog_parts)==5 and catalog_parts[3]=='menu-items' and method in {'PATCH','DELETE'}
+            if menu_create or menu_edit:
+                data=await body(request);op=ident(data.get('op_id'))
+                if menu_create:
+                    rid=ident(catalog_parts[4]);mid=ident(data.get('id') or op);version=0;before={}
+                else:
+                    mid=ident(catalog_parts[4]);before=await db.first('SELECT * FROM menu_items WHERE id=? AND household_id=? AND deleted_at IS NULL',(mid,hid))
+                    if not before:raise Error('Menu item missing',404)
+                    rid=before['restaurant_id'];version=data.get('expected_version');check(type(version) is int and version>=1)
+                if not await db.first('SELECT 1 FROM restaurants WHERE id=? AND household_id=? AND deleted_at IS NULL',(rid,hid)):raise Error('Place missing',404)
+                check(set(data)<=set(MENU)|{'op_id','expected_version','id'})
+                if method=='DELETE':
+                    commands=[guard(op,'SELECT EXISTS(SELECT 1 FROM menu_items WHERE id=? AND household_id=? AND version=? AND deleted_at IS NULL)',(mid,hid,version)),("UPDATE menu_items SET deleted_at=datetime('now'),version=version+1 WHERE id=? AND household_id=?",(mid,hid))]
+                else:
+                    value=check_menu({k:data.get(k,before.get(k)) for k in MENU if k in data or k in before})
+                    if value['location_id'] and not await db.first('SELECT 1 FROM locations WHERE id=? AND restaurant_id=? AND household_id=? AND deleted_at IS NULL',(value['location_id'],rid,hid)):raise Error('Branch mismatch',400)
+                    if menu_create:
+                        commands=[guard(op,'SELECT (SELECT COUNT(*) FROM menu_items WHERE household_id=? AND restaurant_id=? AND deleted_at IS NULL)<60',(hid,rid)),('INSERT INTO menu_items(id,household_id,restaurant_id,'+','.join(MENU)+') VALUES('+','.join('?' for _ in range(len(MENU)+3))+')',(mid,hid,rid,*[value[k] for k in MENU]))]
+                    else:
+                        commands=[guard(op,'SELECT EXISTS(SELECT 1 FROM menu_items WHERE id=? AND household_id=? AND version=? AND deleted_at IS NULL)',(mid,hid,version)),('UPDATE menu_items SET '+','.join(k+'=?' for k in MENU)+',version=version+1 WHERE id=? AND household_id=?',(*[value[k] for k in MENU],mid,hid))]
+                return reply(await mutation(db,user,data,commands,{'id':mid,'version':version+1}),201 if menu_create else 200)
             if path=='/api/v1/export' and method=='GET':
                 before=user['revision'];value=await export_backup(db,hid)
                 current=await db.first('SELECT revision FROM households WHERE id=?',(hid,))

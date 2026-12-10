@@ -83,7 +83,37 @@ with sync_playwright() as p:
         assert result.status==200
     assert sum(r['name'].startswith('Synthetic import ') for r in request.get(BASE+'/api/v1/restaurants').json()['restaurants'])==37
     assert request.get(BASE+'/api/v1/visits').json()['visits']==visits_before
-    # Full core-data restore must leave authentication and unrelated households intact.
+    # Curated facts remain tenant scoped, versioned and independent from observations.
+    source_id='synthetic-import-0'
+    rid=str(uuid.uuid5(uuid.NAMESPACE_URL,fixture['household']+'/boofood/'+source_id))
+    enrichment={'entries':[{'source_id':source_id,'profile':{'official_name':'Synthetic researched place','operating_status':'operating','source_url':'https://example.com','verified_at':'2026-12-09'},'locations':[{'key':'primary-location','label':'Synthetic branch','address':'123 Synthetic Street','intervals':[[660,1260]],'verified_at':'2026-12-09','source_kind':'official'}],'menu_items':[{'key':'bowl','name':'Synthetic researched bowl','category':'Bowls','suitability':'confirm','price_cents':None,'location_key':'primary-location'}]}]}
+    preview=request.post(BASE+'/api/v1/catalog/enrichment/validate',data=enrichment,headers=headers)
+    assert preview.status==200,preview.text()
+    imported=request.post(BASE+'/api/v1/catalog/enrichment/commit',data={**enrichment,'op_id':op(),'confirm':True,'expected_revision':preview.json()['revision']},headers=headers)
+    assert imported.status==200,imported.text()
+    detail=request.get(BASE+'/api/v1/restaurants/'+rid+'/details')
+    assert detail.status==200,detail.text()
+    facts=detail.json();assert len(facts['menu_items'])==1 and facts['menu_items'][0]['price_cents'] is None
+    assert facts['restaurant']['dietary_status']=='unknown'
+    assert all(x['observations']==0 for x in facts['preferences'])
+    assert request.get(BASE+'/api/v1/restaurants/'+fixture['other_place']+'/details').status==404
+    assert second.post(BASE+'/api/v1/catalog/enrichment/validate',data=enrichment,headers=sh).status==403
+    item=facts['menu_items'][0]
+    change={'op_id':op(),'expected_version':1,'price_cents':1275}
+    assert request.patch(BASE+'/api/v1/menu-items/'+item['id'],data=change,headers=headers).status==200
+    assert request.patch(BASE+'/api/v1/menu-items/'+item['id'],data={**change,'op_id':op()},headers=headers).status==409
+    assert request.patch(BASE+'/api/v1/menu-items/'+item['id'],data={'op_id':op(),'expected_version':2,'source_url':'javascript:alert(1)'},headers=headers).status==400
+    assert request.post(BASE+'/api/v1/restaurants/'+rid+'/menu-items',data={'op_id':op(),'name':'Synthetic foreign branch','location_id':str(uuid.uuid4())},headers=headers).status==400
+    loc=facts['locations'][0]
+    change_branch={'op_id':op(),'expected_version':loc['version'],'label':'Corrected synthetic branch','address':'456 Synthetic Street','phone':'','website_url':'','map_url':'','menu_url':'','hours_source_url':'https://example.com/hours','source_kind':'official','uncertainty':'Synthetic source','schedule':{'known':True,'checked_at':'2026-12-09','intervals':[[600,1200]]}}
+    branch_update=request.put(BASE+'/api/v1/locations/'+loc['id'],data=change_branch,headers=headers)
+    assert branch_update.status==200,branch_update.text()
+    assert request.put(BASE+'/api/v1/locations/'+loc['id'],data={**change_branch,'op_id':op()},headers=headers).status==409
+    facts=request.get(BASE+'/api/v1/restaurants/'+rid+'/details').json()
+    assert facts['locations'][0]['address']=='456 Synthetic Street'
+    assert [(x['start_minute'],x['end_minute']) for x in facts['intervals']]==[(600,1200)]
+    assert request.get(BASE+'/api/v1/visits').json()['visits']==visits_before
+    # Full data restore must leave authentication and unrelated households intact.
     exported=request.get(BASE+'/api/v1/export')
     assert exported.status==200
     backup=exported.json()['backup']
