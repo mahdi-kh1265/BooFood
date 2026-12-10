@@ -245,3 +245,5 @@ frontend/public/auth.bundle.js
 backend/python_modules/
 
 backend/runtime/
+
+benchmarks/**/wrangler.bench.jsonc
