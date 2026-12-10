@@ -30,6 +30,14 @@ jobs:
           python -m pip install scramp==1.5.0 playwright==1.51.0
           python -m playwright install --with-deps chromium
           python backend/build_browser.py
+      - name: Verify existing Cloudflare Git-build commands can package TypeScript
+        working-directory: backend
+        run: |
+          python -m pip install uv
+          uv sync
+          BOOFOOD_FREE_CONFIRMED=yes BOOFOOD_D1_ID=11111111-1111-4111-8111-111111111111 python deploy_config.py
+          uv run pywrangler deploy --dry-run --config wrangler.production.jsonc --outdir "$RUNNER_TEMP/typescript-compat-build"
+          python -c 'import json; c=json.load(open("wrangler.production.jsonc")); assert c["main"]=="../worker-ts/index.ts" and "python_workers" not in c.get("compatibility_flags",[])'
       - name: Test TypeScript Worker and local D1 with existing acceptance suites
         working-directory: worker-ts
         run: |

@@ -9,6 +9,12 @@ def render(base,environment):
     identifier=str(uuid.UUID(environment.get('BOOFOOD_D1_ID','')))
     if identifier=='00000000-0000-0000-0000-000000000000':raise ValueError('A verified production D1 binding is required')
     result=json.loads(json.dumps(base));result['name']='boofood'
+    # Keep the existing Cloudflare Git-build commands and private binding. Only
+    # the production entry point changes; local wrangler.jsonc stays Python.
+    result['main']='../worker-ts/index.ts'
+    result['compatibility_flags']=[]
+    result.pop('base_dir',None)
+    result.pop('python_modules',None)
     result['d1_databases']=[{'binding':'DB','database_name':'boofood-db','database_id':identifier,'migrations_dir':'migrations'}]
     return result
 
