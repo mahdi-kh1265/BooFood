@@ -2,12 +2,14 @@
 name = "boofood-worker"
 version = "0.1.0"
 requires-python = ">=3.13"
-dependencies = []
+dependencies = ["scramp==1.5.0"]
 
 [dependency-groups]
 dev = ["workers-py==1.17.10", "workers-runtime-sdk==1.9.7"]
 
-# Worker source is uploaded directly; suppress accidental directory discovery.
+
+# Worker source is uploaded directly; this project is only a tool environment.
+# Avoid pip auto-discovery of migrations/node_modules in Cloudflare Builds.
 [build-system]
 requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"

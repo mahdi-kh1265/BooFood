@@ -238,3 +238,8 @@ seed_restaurants.csv
 .private/
 backend/wrangler.production.jsonc
 .venv-workers/
+
+# Generated browser/runtime dependencies
+frontend/node_modules/
+frontend/public/auth.bundle.js
+backend/python_modules/

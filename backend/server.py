@@ -8,6 +8,7 @@ import secrets
 import sqlite3
 import sys
 import uuid
+import time
 from collections import Counter, defaultdict
 from datetime import date, datetime, timezone
 from http import cookies
@@ -18,6 +19,7 @@ from zoneinfo import ZoneInfo
 
 from model import Context, Place, Posterior, distribution, sample, update_deficit
 from storage import init
+from scram_auth import first_username,server as scram_server,finish as scram_finish
 from passwords import verify as verify_password,username,password_input,ITERATIONS,DUMMY_SALT,DUMMY_HASH
 
 DB_PATH = os.environ.get('BOOFOOD_DB', str(Path(__file__).parent / 'boofood.sqlite'))
@@ -157,12 +159,40 @@ class Handler(BaseHTTPRequestHandler):
         row=db.execute("SELECT s.*,u.household_id,u.display_name,u.role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id_hash=? AND s.revoked_at IS NULL AND s.expires_at>datetime('now') AND u.active=1",(digest,)).fetchone()
         if not row: raise ApiError('unauthenticated','Sign in required',401)
         return row
+    def scram_login(self,db,path):
+        if self.headers.get('Origin')!='http://'+self.headers.get('Host',''):raise ApiError('forbidden','Origin required',403)
+        data=self.body();config=db.execute('SELECT dummy_seed FROM auth_config WHERE id=1').fetchone()
+        if not config:
+            db.execute('INSERT OR IGNORE INTO auth_config(id,dummy_seed) VALUES(1,?)',(secrets.token_urlsafe(32),))
+            config=db.execute('SELECT dummy_seed FROM auth_config WHERE id=1').fetchone()
+        if path.endswith('/begin'):
+            try:
+                name=first_username(data.get('first'))
+                record=db.execute('SELECT p.* FROM scram_credentials p JOIN users u ON u.id=p.user_id WHERE p.username=? AND u.active=1',(name,)).fetchone()
+                nonce=secrets.token_urlsafe(32);s=scram_server(record,name,config['dummy_seed'],nonce,data['first']);first=s.get_server_first()
+            except Exception:raise ApiError('unauthenticated','Invalid username or password',401)
+            challenge=str(uuid.uuid4())
+            db.execute('DELETE FROM scram_challenges WHERE expires_at<?',(int(time.time()),))
+            db.execute('INSERT INTO scram_challenges(id,username,client_first,server_nonce,credential_version,expires_at) VALUES(?,?,?,?,?,?)',(challenge,name,data['first'],nonce,record['version'] if record else 0,int(time.time())+120))
+            return self.respond({'challenge_id':challenge,'server_first':first})
+        challenge=db.execute('UPDATE scram_challenges SET used_at=? WHERE id=? AND used_at IS NULL AND expires_at>=? RETURNING *',(int(time.time()),data.get('challenge_id'),int(time.time()))).fetchone()
+        if not challenge:raise ApiError('unauthenticated','Invalid username or password',401)
+        record=db.execute('SELECT p.* FROM scram_credentials p JOIN users u ON u.id=p.user_id WHERE p.username=? AND u.active=1',(challenge['username'],)).fetchone()
+        try:final=scram_finish(record,challenge,config['dummy_seed'],data.get('final'))
+        except Exception:raise ApiError('unauthenticated','Invalid username or password',401)
+        raw=secrets.token_urlsafe(32);csrf=secrets.token_urlsafe(24);hashed=hashlib.sha256(raw.encode()).hexdigest()
+        db.execute("INSERT INTO sessions(id_hash,user_id,created_at,expires_at) VALUES(?,?,datetime('now'),datetime('now','+30 days'))",(hashed,record['user_id']))
+        db.execute('CREATE TABLE IF NOT EXISTS csrf_tokens(session_hash TEXT PRIMARY KEY,token_hash TEXT NOT NULL)')
+        db.execute('INSERT INTO csrf_tokens VALUES(?,?)',(hashed,hashlib.sha256(csrf.encode()).hexdigest()))
+        return self.respond({'server_final':final,'csrf':csrf},cookie='boofood_session='+raw+'; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000')
+
     def dispatch(self):
         path=urlsplit(self.path).path
         if path=='/api/v1/health': return self.respond({'ok':True})
         if not path.startswith('/api/'): return self.static(path)
         db=init(DB_PATH)
         try:
+            if path in {'/api/v1/auth/scram/begin','/api/v1/auth/scram/finish'} and self.command=='POST':return self.scram_login(db,path)
             if path=='/api/v1/auth/login' and self.command=='POST':
                 data=self.body()
                 if 'username' in data or 'password' in data:

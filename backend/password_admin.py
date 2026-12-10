@@ -4,7 +4,8 @@ import json
 import secrets
 import uuid
 from pathlib import Path
-from passwords import create,username
+from passwords import username
+from scram_auth import create_scram as create
 
 
 def prepare(directory,existing=None):
@@ -24,7 +25,8 @@ def prepare(directory,existing=None):
         uid=str(uuid.UUID(person['id']));name=username('boo'+str(i+1));password=secrets.token_urlsafe(18);record=create(password)
         if not source:lines.append('INSERT INTO users(id,household_id,display_name,role) VALUES('+','.join(map(quote,[uid,household,name,person['role']]))+');')
         else:lines.append('INSERT INTO write_guard(op_id,ok) SELECT '+quote(str(uuid.uuid4()))+',CASE WHEN EXISTS(SELECT 1 FROM users WHERE id='+quote(uid)+' AND household_id='+quote(household)+') THEN 1 ELSE 0 END;')
-        lines.append('INSERT INTO password_credentials(user_id,household_id,username,salt_hex,hash_hex,iterations,updated_at) VALUES('+','.join(map(quote,[uid,household,name,record['salt_hex'],record['hash_hex']]))+','+str(record['iterations'])+",datetime('now')) ON CONFLICT(user_id) DO UPDATE SET salt_hex=excluded.salt_hex,hash_hex=excluded.hash_hex,iterations=excluded.iterations,version=password_credentials.version+1,updated_at=excluded.updated_at;")
+        lines.append('INSERT INTO scram_credentials(user_id,household_id,username,salt_hex,stored_key_hex,server_key_hex,iterations,updated_at) VALUES('+','.join(map(quote,[uid,household,name,record['salt_hex'],record['stored_key_hex'],record['server_key_hex']]))+','+str(record['iterations'])+",datetime('now')) ON CONFLICT(user_id) DO UPDATE SET salt_hex=excluded.salt_hex,stored_key_hex=excluded.stored_key_hex,server_key_hex=excluded.server_key_hex,iterations=excluded.iterations,version=scram_credentials.version+1,updated_at=excluded.updated_at;")
+        lines.append('UPDATE password_credentials SET hash_hex='+quote('0'*64)+' WHERE user_id='+quote(uid)+';')
         lines.append('UPDATE sessions SET revoked_at=datetime(\'now\') WHERE user_id='+quote(uid)+';')
         lines.append('UPDATE login_keys SET revoked_at=datetime(\'now\') WHERE user_id='+quote(uid)+';')
         accounts.append({'id':uid,'username':name,'password':password,'role':person['role']})

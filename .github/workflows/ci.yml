@@ -25,6 +25,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Install pinned authentication dependency and build browser
+        run: |
+          python -m pip install scramp==1.5.0
+          python backend/build_browser.py
+          node --check frontend/public/auth.bundle.js
+          echo BOOFOOD_PUBLIC_LOCK=$(base64 -w0 frontend/package-lock.json)
       - name: Cloudflare auto-install packaging regression
         run: |
           mkdir -p backend/node_modules/synthetic-package
@@ -68,10 +74,14 @@ jobs:
       - run: |
           python -m pip install uv playwright==1.51.0
           python -m playwright install --with-deps chromium
+      - name: Build browser authentication
+        run: |
+          python -m pip install scramp==1.5.0
+          python backend/build_browser.py
       - name: Test Python Worker and local D1
         working-directory: backend
         run: |
-          uv run pywrangler d1 migrations apply boofood-local-test --local
+          uv run pywrangler deploy --dry-run --outdir "$RUNNER_TEMP/worker-build" > "$RUNNER_TEMP/worker-build.log"\n          if grep -q "\\.venv/" "$RUNNER_TEMP/worker-build.log"; then cat "$RUNNER_TEMP/worker-build.log"; exit 1; fi\n          uv run pywrangler d1 migrations apply boofood-local-test --local
           python tests/worker_fixture.py "$RUNNER_TEMP/worker-fixture"
           uv run pywrangler d1 execute boofood-local-test --local --file "$RUNNER_TEMP/worker-fixture/fixture.sql"
           uv run pywrangler dev --port 8788 --local-protocol https > "$RUNNER_TEMP/worker.log" 2>&1 &
@@ -82,6 +92,7 @@ jobs:
                 tail -n 50 "$RUNNER_TEMP/worker.log"
                 exit 1
               fi
+              uv run pywrangler d1 execute boofood-local-test --local --command 'DELETE FROM login_attempts'
               BOOFOOD_TEST_URL=https://localhost:8788 python tests/worker_security.py "$RUNNER_TEMP/worker-fixture/fixture.json"
               exit 0
             fi

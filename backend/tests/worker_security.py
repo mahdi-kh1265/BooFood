@@ -8,6 +8,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from playwright.sync_api import sync_playwright
+from scramp import ScramClient
 
 BASE=os.environ.get('BOOFOOD_TEST_URL','https://localhost:8788')
 assert BASE=='https://localhost:8788', 'Never run synthetic mutation tests on production'
@@ -102,6 +103,23 @@ with sync_playwright() as p:
     other=p.request.new_context(ignore_https_errors=True)
     assert other.post(BASE+'/api/v1/auth/login',data={'key':fixture['other_key']},headers={'Origin':BASE}).status==200
     assert [r['id'] for r in other.get(BASE+'/api/v1/restaurants').json()['restaurants']]==[fixture['other_place']]
+    # Standard SCRAM proof succeeds once; replay and tampering are rejected.
+    protocol=p.request.new_context(ignore_https_errors=True)
+    client=ScramClient(['SCRAM-SHA-256'],fixture['credentials'][0]['username'],fixture['credentials'][0]['password'])
+    begun=protocol.post(BASE+'/api/v1/auth/scram/begin',data={'first':client.get_client_first()},headers={'Origin':BASE})
+    assert begun.status==200
+    client.set_server_first(begun.json()['server_first'])
+    proof={'challenge_id':begun.json()['challenge_id'],'final':client.get_client_final()}
+    authenticated=protocol.post(BASE+'/api/v1/auth/scram/finish',data=proof,headers={'Origin':BASE})
+    assert authenticated.status==200
+    client.set_server_final(authenticated.json()['server_final'])
+    assert protocol.get(BASE+'/api/v1/me').json()['id']==fixture['people'][0]
+    assert protocol.post(BASE+'/api/v1/auth/scram/finish',data=proof,headers={'Origin':BASE}).status==401
+    invalid_client=ScramClient(['SCRAM-SHA-256'],fixture['credentials'][0]['username'],'synthetic-wrong-password')
+    invalid_start=protocol.post(BASE+'/api/v1/auth/scram/begin',data={'first':invalid_client.get_client_first()},headers={'Origin':BASE})
+    assert invalid_start.status==200
+    invalid_client.set_server_first(invalid_start.json()['server_first'])
+    assert protocol.post(BASE+'/api/v1/auth/scram/finish',data={'challenge_id':invalid_start.json()['challenge_id'],'final':invalid_client.get_client_final()},headers={'Origin':BASE}).status==401
     assert request.post(BASE+'/api/v1/auth/logout',data={},headers=headers).status==200
     assert request.get(BASE+'/api/v1/visits').status==401
     print('Worker HTTP security: tenant isolation, own ratings, CSRF/origin, cookie flags, idempotency, stale edits, hard filters, dessert isolation, validated 37-row import, backup roundtrip, validation and revocation: PASS')

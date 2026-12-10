@@ -16,7 +16,8 @@ from model import sample
 from backup import export_backup,validate_backup,restore_statements
 from catalog_import import prepare as prepare_catalog,statements as catalog_statements
 from hours import validate_schedule,validate_arrival
-from passwords import verify_worker,username,password_input,ITERATIONS,DUMMY_SALT,DUMMY_HASH
+from passwords import username
+from scram_auth import first_username,server as scram_server,finish as scram_finish
 
 HEADERS={
     'Content-Type':'application/json; charset=utf-8',
@@ -105,6 +106,35 @@ class Default(WorkerEntrypoint):
             if request.method not in {'GET','HEAD'}:
                 if request.headers.get('Origin')!=url.scheme+'://'+url.netloc:raise Error('Origin required',403)
             path=url.path;method=request.method
+            if path in {'/api/v1/auth/scram/begin','/api/v1/auth/scram/finish'} and method=='POST':
+                data=await body(request)
+                config=await db.first('SELECT dummy_seed FROM auth_config WHERE id=1')
+                if not config:
+                    await db.run('INSERT OR IGNORE INTO auth_config(id,dummy_seed) VALUES(1,?)',(token(),))
+                    config=await db.first('SELECT dummy_seed FROM auth_config WHERE id=1')
+                if path.endswith('/begin'):
+                    bucket=digest((request.headers.get('CF-Connecting-IP') or 'local')+':'+str(int(time.time())//600))
+                    await db.run('INSERT INTO login_attempts(bucket_hash,attempts,expires_at) VALUES(?,1,?) ON CONFLICT(bucket_hash) DO UPDATE SET attempts=attempts+1',(bucket,int(time.time())+1200))
+                    attempt=await db.first('SELECT attempts FROM login_attempts WHERE bucket_hash=?',(bucket,))
+                    if attempt['attempts']>12:raise Error('Try again later',429)
+                    await db.run('DELETE FROM login_attempts WHERE expires_at<?',(int(time.time()),))
+                    try:name=first_username(data.get('first'))
+                    except Exception:raise Error('Invalid username or password',401)
+                    record=await db.first('SELECT p.* FROM scram_credentials p JOIN users u ON u.id=p.user_id AND u.household_id=p.household_id WHERE p.username=? AND u.active=1',(name,))
+                    nonce=token();challenge=random_id()
+                    try:s=scram_server(record,name,config['dummy_seed'],nonce,data['first']);first=s.get_server_first()
+                    except Exception:raise Error('Invalid username or password',401)
+                    await db.batch([('DELETE FROM scram_challenges WHERE expires_at<?',(int(time.time()),)),('INSERT INTO scram_challenges(id,username,client_first,server_nonce,credential_version,expires_at) VALUES(?,?,?,?,?,?)',(challenge,name,data['first'],nonce,record['version'] if record else 0,int(time.time())+120))])
+                    return reply({'challenge_id':challenge,'server_first':first})
+                cid=ident(data.get('challenge_id'))
+                challenge=await db.first('UPDATE scram_challenges SET used_at=? WHERE id=? AND used_at IS NULL AND expires_at>=? RETURNING *',(int(time.time()),cid,int(time.time())))
+                if not challenge:raise Error('Invalid username or password',401)
+                record=await db.first('SELECT p.* FROM scram_credentials p JOIN users u ON u.id=p.user_id AND u.household_id=p.household_id WHERE p.username=? AND u.active=1',(challenge['username'],))
+                try:final=scram_finish(record,challenge,config['dummy_seed'],data.get('final'))
+                except Exception:raise Error('Invalid username or password',401)
+                raw=token();csrf=digest('csrf:'+raw)
+                await db.run("INSERT INTO sessions(id_hash,user_id,created_at,expires_at) VALUES(?,?,datetime('now'),datetime('now','+30 days'))",(digest(raw),record['user_id']))
+                return reply({'csrf':csrf,'server_final':final},cookie='__Host-boofood='+raw+'; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000')
             if path=='/api/v1/auth/login' and method=='POST':
                 data=await body(request)
                 # Short-lived IP bucket hashes, no raw addresses retained.
@@ -113,20 +143,10 @@ class Default(WorkerEntrypoint):
                 attempt=await db.first('SELECT attempts FROM login_attempts WHERE bucket_hash=?',(bucket,))
                 if attempt['attempts']>12:raise Error('Try again later',429)
                 await db.run('DELETE FROM login_attempts WHERE expires_at<?',(int(time.time()),))
-                if 'username' in data or 'password' in data:
-                    try:
-                        name=username(data.get('username'));secret=password_input(data.get('password'))
-                    except ValueError:raise Error('Invalid username or password',401)
-                    record=await db.first('SELECT p.*,u.id FROM password_credentials p JOIN users u ON u.id=p.user_id AND u.household_id=p.household_id WHERE p.username=? AND u.active=1',(name,))
-                    candidate=record or {'salt_hex':DUMMY_SALT,'hash_hex':DUMMY_HASH,'iterations':ITERATIONS}
-                    valid=await verify_worker(secret,candidate)
-                    if not record or not valid:raise Error('Invalid username or password',401)
-                    user=record
-                else:
-                    # Compatibility for existing high-entropy keys; new accounts have no key rows.
-                    key=data.get('key');check(isinstance(key,str) and 32<=len(key)<=256,'Invalid credentials')
-                    user=await db.first('SELECT u.id FROM login_keys k JOIN users u ON u.id=k.user_id WHERE k.key_hash=? AND k.revoked_at IS NULL AND u.active=1',(digest(key),))
-                    if not user:raise Error('Invalid username or password',401)
+                if 'username' in data or 'password' in data:raise Error('Reload BooFood to use the current sign-in screen',400)
+                key=data.get('key');check(isinstance(key,str) and 32<=len(key)<=256,'Invalid credentials')
+                user=await db.first('SELECT u.id FROM login_keys k JOIN users u ON u.id=k.user_id WHERE k.key_hash=? AND k.revoked_at IS NULL AND u.active=1',(digest(key),))
+                if not user:raise Error('Invalid username or password',401)
                 raw=token();csrf=digest('csrf:'+raw)
                 await db.run("INSERT INTO sessions(id_hash,user_id,created_at,expires_at) VALUES(?,?,datetime('now'),datetime('now','+30 days'))",(digest(raw),user['id']))
                 return reply({'csrf':csrf},cookie='__Host-boofood='+raw+'; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000')
