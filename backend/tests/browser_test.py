@@ -10,7 +10,9 @@ from scramp import ScramClient
 BASE=os.environ.get('BOOFOOD_TEST_URL','http://127.0.0.1:8787')
 fixture=json.loads(Path(sys.argv[1]).read_text())
 with sync_playwright() as p:
-    browser=p.chromium.launch()
+    # Only the disposable local Worker uses a self-signed certificate. The flag
+    # also allows its service worker to install; production TLS is unchanged.
+    browser=p.chromium.launch(args=['--ignore-certificate-errors'] if BASE=='https://localhost:8788' else [])
     a=browser.new_context(ignore_https_errors=BASE=='https://localhost:8788',viewport={'width':390,'height':844})
     b=browser.new_context(ignore_https_errors=BASE=='https://localhost:8788',viewport={'width':390,'height':844})
     anonymous=browser.new_context(ignore_https_errors=BASE=='https://localhost:8788')
@@ -57,18 +59,42 @@ with sync_playwright() as p:
     page.get_by_label('Note',exact=True).fill('Draft must survive background refresh')
     page.evaluate('render()')
     assert page.get_by_label('Note',exact=True).input_value()=='Draft must survive background refresh'
+    page.evaluate('draftWrite')
+    page.reload()
+    page.get_by_role('button',name='Journal',exact=True).click()
+    page.get_by_label('Note',exact=True).wait_for()
+    assert page.get_by_label('Note',exact=True).input_value()=='Draft must survive background refresh'
+    # Close/reopen a controlled page while offline. No API response is cached by
+    # the service worker; bootstrap must recover the actor-scoped device snapshot.
+    page.evaluate('navigator.serviceWorker.ready')
+    page.reload()
+    page.get_by_role('heading',name='Where to tonight?').wait_for()
     a.set_offline(True)
+    page.close()
+    page=a.new_page();page.on('pageerror',lambda e:errors.append(str(e)))
+    page.goto(BASE+'/')
+    page.get_by_role('heading',name='Dining journal',exact=True).wait_for()
+    assert page.get_by_label('Note',exact=True).input_value()=='Draft must survive background refresh'
     page.get_by_label('Kind',exact=True).select_option('home')
     page.get_by_label('Place',exact=True).select_option('')
     page.get_by_label('Note',exact=True).fill('Synthetic offline entry')
     assert page.get_by_label('Kind',exact=True).input_value()=='home', 'Background refresh lost selected meal kind'
     page.get_by_role('button',name='Save actual meal',exact=True).click()
     page.get_by_text('1 journal entry pending sync.',exact=True).wait_for()
+    assert page.get_by_label('Note',exact=True).input_value()==''
+    page.reload()
+    page.get_by_text('1 journal entry pending sync.',exact=True).wait_for()
+    assert page.get_by_label('Note',exact=True).input_value()==''
     a.set_offline(False)
     try:
         page.get_by_text('Synthetic offline entry',exact=True).wait_for()
     except Exception:
         raise AssertionError('Synthetic offline sync failure: '+page.locator('#notice').inner_text()+' queue='+str(page.evaluate('queued()'))) from None
+    assert len(page.evaluate('queued()'))==0
+    # Multiple foreground triggers share one queue flush and cannot duplicate a
+    # meal. The server also enforces operation-id idempotency.
+    page.evaluate('Promise.all([sync(),sync(),sync()])')
+    assert page.get_by_text('Synthetic offline entry',exact=True).count()==1
     page.get_by_role('button',name='Places',exact=True).click()
     page.get_by_label('Name',exact=True).fill('Synthetic Added')
     page.get_by_role('button',name='Save place',exact=True).click()
