@@ -3,12 +3,16 @@ import json
 import math
 import uuid
 from datetime import date
+from catalog_details import profile as validate_profile,menu as validate_menu,PROFILE,MENU
 
 COLUMNS={
  'cuisines':'id label',
  'restaurants':'id household_id name category state price_low_cents price_high_cents dietary_status notes fatigue_tau version deleted_at initial_tried',
  'restaurant_cuisines':'restaurant_id cuisine_id',
  'locations':'id household_id restaurant_id label address map_url website_url menu_url hours_checked_at version deleted_at',
+ 'restaurant_profiles':'restaurant_id household_id official_name description website_url menu_url source_url verified_at operating_status price_basis uncertainty version',
+ 'location_details':'location_id household_id phone hours_source_url source_kind verified_at uncertainty version',
+ 'menu_items':'id household_id restaurant_id location_id vendor name category description price_cents portion availability suitability dietary_notes source_url verified_at version deleted_at',
  'kitchens':'id household_id location_id name cuisine_id linked_restaurant_id version deleted_at',
  'hours_intervals':'id location_id start_minute end_minute',
  'hours_exceptions':'id location_id local_date closed note intervals_json',
@@ -23,6 +27,7 @@ COLUMNS={
  'visit_items':'id household_id visit_id user_id kitchen_id cuisine_id item_name price_cents',
  'ratings':'household_id visit_id user_id stars value_stars notes updated_at version',
 }
+CATALOG_TABLES={'restaurant_profiles','location_details','menu_items'}
 DIRECT={t for t,c in COLUMNS.items() if 'household_id' in c.split()}
 WHERE={
  'cuisines':('id IN (SELECT rc.cuisine_id FROM restaurant_cuisines rc JOIN restaurants r ON r.id=rc.restaurant_id WHERE r.household_id=?) OR id IN (SELECT cuisine_id FROM kitchens WHERE household_id=?) OR id IN (SELECT cuisine_id FROM visit_items WHERE household_id=?)',3),
@@ -33,7 +38,7 @@ WHERE={
 }
 
 async def export_backup(db,hid):
-    result={'format':'boofood-backup','version':1,'household_id':hid,'tables':{}}
+    result={'format':'boofood-backup','version':2,'household_id':hid,'tables':{}}
     for table,columns in COLUMNS.items():
         where,n=('household_id=?',1) if table in DIRECT else WHERE[table]
         values=await db.all('SELECT '+','.join(columns.split())+' FROM '+table+' WHERE '+where+' LIMIT 5001',(hid,)*n)
@@ -43,8 +48,10 @@ async def export_backup(db,hid):
     return result
 
 def validate_backup(value,hid,users):
-    if value.get('format')!='boofood-backup' or value.get('version')!=1 or value.get('household_id')!=hid or set(value.get('tables',{}))!=set(COLUMNS):raise ValueError('Backup format or household mismatch')
-    tables=value['tables'];maps={};count=0
+    legacy=value.get('version')==1
+    expected=set(COLUMNS)-CATALOG_TABLES if legacy else set(COLUMNS)
+    if value.get('format')!='boofood-backup' or type(value.get('version')) is not int or value.get('version') not in {1,2} or value.get('household_id')!=hid or not isinstance(value.get('tables'),dict) or set(value['tables'])!=expected:raise ValueError('Backup format or household mismatch')
+    tables={t:value['tables'].get(t,[]) for t in COLUMNS};maps={};count=0
     enums={'category':{'fast','casual','friday','date','special','cake'},'occasion':{'fast','casual','friday','date','special','cake'},'state':{'active','experimental','paused','excluded'},'dietary_status':{'eligible','unknown','blocked'},'meal_kind':{'dinner','lunch','dessert','home','other'},'status':{'open','accepted','cancelled','completed'},'response':{'accept','reject','skip'},'reason':{'mood','price','distance','closed','food','dietary','recent','other'}}
     for table,columns in COLUMNS.items():
         rows=tables[table]
@@ -64,7 +71,7 @@ def validate_backup(value,hid,users):
                 if key.endswith('_url') and field and not field.startswith('https://'):raise ValueError('Only HTTPS links allowed')
                 if key in {'stars','value_stars'} and (type(field) is not int or not 1<=field<=5):raise ValueError('Invalid stars')
                 if key.endswith('_cents') and (type(field) is not int or field<0):raise ValueError('Invalid money')
-                if key in enums and field not in enums[key]:raise ValueError('Invalid backup enum')
+                if key in enums and not (table=='menu_items' and key=='category') and field not in enums[key]:raise ValueError('Invalid backup enum')
                 if key=='version' and (type(field) is not int or field<1):raise ValueError('Invalid version')
                 if key=='diners' and (type(field) is not int or not 1<=field<=30):raise ValueError('Invalid diner count')
                 if key in {'target','probability'} and (type(field) not in (int,float) or not 0<=field<=1 or key=='probability' and field==0):raise ValueError('Invalid model value')
@@ -81,6 +88,16 @@ def validate_backup(value,hid,users):
         if key not in maps[table]:raise ValueError('Missing backup parent')
         return maps[table][key]
     for row in tables['locations']:parent('restaurants',row['restaurant_id'])
+    for row in tables['restaurant_profiles']:
+        parent('restaurants',row['restaurant_id']);validate_profile({k:row[k] for k in PROFILE})
+    for row in tables['location_details']:
+        parent('locations',row['location_id'])
+        if row['source_kind'] not in {'official','secondary','unknown'}:raise ValueError('Invalid hours source')
+        if row['verified_at']:date.fromisoformat(row['verified_at'])
+    for row in tables['menu_items']:
+        parent('restaurants',row['restaurant_id']);loc=parent('locations',row['location_id'])
+        if loc and loc['restaurant_id']!=row['restaurant_id']:raise ValueError('Menu branch mismatch')
+        validate_menu({k:row[k] for k in MENU})
     for row in tables['kitchens']:
         parent('locations',row['location_id']);parent('cuisines',row['cuisine_id']);parent('restaurants',row['linked_restaurant_id'])
     for row in tables['restaurant_cuisines']:
@@ -107,7 +124,7 @@ def validate_backup(value,hid,users):
         if kitchen and kitchen['location_id']!=visit['location_id']:raise ValueError('Visit kitchen mismatch')
     for row in tables['ratings']:parent('visits',row['visit_id'])
     json.dumps(value,allow_nan=False)
-    return {'tables':{t:len(rows) for t,rows in tables.items()},'rows':count}
+    return {'tables':{t:len(rows) for t,rows in tables.items()},'rows':count,'legacy_metadata_missing':legacy}
 
 def restore_statements(value,hid):
     statements=[]
@@ -116,10 +133,9 @@ def restore_statements(value,hid):
         where,n=('household_id=?',1) if table in DIRECT else WHERE[table]
         statements.append(('DELETE FROM '+table+' WHERE '+where,(hid,)*n))
     for table,columns in COLUMNS.items():
-        rows=value['tables'][table]
+        rows=value['tables'].get(table,[])
         if not rows:continue
         names=columns.split();select=','.join("json_extract(value,'$."+name+"')" for name in names)
         prefix='INSERT OR IGNORE' if table=='cuisines' else 'INSERT'
         statements.append((prefix+' INTO '+table+'('+','.join(names)+') SELECT '+select+' FROM json_each(?)',(json.dumps(rows,allow_nan=False),)))
     return statements
-

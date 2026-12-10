@@ -73,6 +73,23 @@ with sync_playwright() as p:
     page.get_by_label('Name',exact=True).fill('Synthetic Added')
     page.get_by_role('button',name='Save place',exact=True).click()
     page.get_by_text('Synthetic Added',exact=True).wait_for()
+    if BASE=='https://localhost:8788':
+        page.get_by_role('article').filter(has_text='Synthetic Added').get_by_role('button',name='Menu & details',exact=True).click()
+        page.get_by_role('dialog').wait_for()
+        page.get_by_text('Add or correct a menu item',exact=True).click()
+        page.get_by_label('Item name',exact=True).fill('Synthetic mobile bowl')
+        page.get_by_label('Item description',exact=True).fill('<b>Plain text source</b>')
+        page.get_by_label('Menu item source',exact=True).fill('https://example.com/menu')
+        page.get_by_role('button',name='Save menu item',exact=True).click()
+        page.get_by_role('heading',name='Synthetic mobile bowl',exact=True).wait_for()
+        page.get_by_text('<b>Plain text source</b>',exact=True).wait_for()
+        assert page.get_by_role('dialog').locator('b').count()==0
+        page.get_by_role('button',name='Edit item',exact=True).click()
+        page.get_by_label('Published price ($)',exact=True).fill('12.75')
+        page.get_by_role('button',name='Save menu item',exact=True).click()
+        page.get_by_role('dialog').get_by_text('$12.75',exact=True).wait_for()
+        assert page.get_by_role('dialog').evaluate('(el)=>el.scrollWidth<=el.clientWidth')
+        page.get_by_role('button',name='Close restaurant details',exact=True).click()
     assert not errors,errors
     print('Chromium acceptance: two accounts, unauthorized access, shared choice, persisted visit, independent ratings, refresh, offline sync, catalog add, mobile width, no page errors: PASS')
     browser.close()

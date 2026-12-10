@@ -15,7 +15,7 @@ Actual production CPU samples for two synthetic invalid-login exchanges: begin 6
 
 Read-only production counts before account setup: zero households, users, restaurants and visits.
 No private preferences or credentials are included in source, test fixtures or CI.
-Two distinct strong passwords and a hashed bootstrap SQL file were generated in an ignored local folder. The SQL was executed against a fresh local schema and both password/SCRAM exchanges were verified. Production provisioning requires the final manual credential-creation step; it has not been executed. No successful production user sign-in is claimed.
+Two distinct strong passwords and a hashed bootstrap SQL file were generated in an ignored local folder. The SQL was executed against a fresh local schema and both password/SCRAM exchanges were verified. The user completed production provisioning. A read-only query confirmed boo1/owner and boo2/member both have SCRAM records. Successful live sign-in has not yet been tested. No successful production user sign-in is claimed.
 
 ## Remaining commissioning work
 
@@ -27,3 +27,7 @@ Two distinct strong passwords and a hashed bootstrap SQL file were generated in 
 - Physical iPhone/Android testing by the user.
 
 The canonical mathematical engine is preserved. The bounded 100-paired-rating EWMA approximation and deferred travel/vendor optimization remain documented limits. No fabricated visits, ratings or dietary certifications may be imported.
+
+## Catalog milestone under integration validation
+
+Local 49-test suite passes. Adds sourced profiles, branch metadata and schedule editing, curated menu viewing/editing with dietary notes, owner-only researched-JSON import, known-closure exclusion, cuisine delimiter correction, and backup v2 including all new facts. Legacy v1 restore previews explicitly flag missing metadata. Browser tests now cover mobile menu editing and escaped descriptions; Worker tests cover fact import, stale edits and tenant boundaries. Exact-commit CI and production deployment of this milestone are pending. No real restaurant data is included in the public source.

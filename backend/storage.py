@@ -14,9 +14,12 @@ def connect(path):
 def migrate(db):
     db.executescript(SCHEMA.read_text(encoding='utf-8'))
     db.execute('ALTER TABLE restaurants ADD COLUMN initial_tried INTEGER CHECK(initial_tried IN (0,1))')
+    db.executescript((SCHEMA.parent/'0007_public_catalog.sql').read_text(encoding='utf-8'))
 
 def init(path):
     db = connect(path)
     if not db.execute("SELECT name FROM sqlite_master WHERE name='households'").fetchone():
         migrate(db)
+    elif not db.execute("SELECT name FROM sqlite_master WHERE name='menu_items'").fetchone():
+        db.executescript((SCHEMA.parent/'0007_public_catalog.sql').read_text(encoding='utf-8'))
     return db

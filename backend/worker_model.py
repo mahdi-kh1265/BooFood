@@ -11,7 +11,7 @@ async def recommend(db,user,context):
     people=await db.all("SELECT id FROM users WHERE household_id=? AND active=1 ORDER BY CASE role WHEN 'owner' THEN 0 ELSE 1 END,id",(hid,))
     if len(people)!=2:raise ValueError('Two active accounts required')
     ids=[p['id'] for p in people]
-    places=await db.all('SELECT * FROM restaurants WHERE household_id=? AND deleted_at IS NULL LIMIT 201',(hid,))
+    places=await db.all("SELECT r.*,COALESCE(p.operating_status,'unknown') operating_status FROM restaurants r LEFT JOIN restaurant_profiles p ON p.restaurant_id=r.id AND p.household_id=r.household_id WHERE r.household_id=? AND r.deleted_at IS NULL LIMIT 201",(hid,))
     if len(places)>200:raise ValueError('Catalog exceeds supported size')
     # Results are bounded by restaurants x two users x five stars, independent of history length.
     counts=await db.all("SELECT v.restaurant_id,r.user_id,r.stars,COUNT(*) n FROM visits v JOIN ratings r ON r.visit_id=v.id AND r.household_id=v.household_id WHERE v.household_id=? AND v.meal_kind='dinner' AND v.deleted_at IS NULL AND v.local_date<=? GROUP BY v.restaurant_id,r.user_id,r.stars",(hid,day.isoformat()))
@@ -62,7 +62,7 @@ async def recommend(db,user,context):
         status='open' if any(s=='open' for _,s in states) else ('closed' if states and all(s=='closed' for _,s in states) else 'unknown')
         feasible=[loc for loc,s in states if s=='open'] or [loc for loc,s in states if s=='unknown' and context.get('allow_unknown_hours',True)]
         branches[rid]=sorted(loc['id'] for loc in feasible)
-        model.append(Place(rid,x['category'],frozenset(tags[rid]),x['price_high_cents'],posterior[0],posterior[1],tried,x['state'] in {'active','experimental'},x['dietary_status']=='eligible',status,days,x['fatigue_tau'],cd,(2+accepted)/(4+accepted+rejected)))
+        model.append(Place(rid,x['category'],frozenset(tags[rid]),x['price_high_cents'],posterior[0],posterior[1],tried,x['state'] in {'active','experimental'} and x['operating_status'] in {'operating','unknown'},x['dietary_status']=='eligible',status,days,x['fatigue_tau'],cd,(2+accepted)/(4+accepted+rejected)))
     ctx=Context(weekday=day.weekday(),mode=context.get('mode','auto'),budget_cents=context.get('budget_cents'),exploration=context.get('exploration',.25),allow_special=context.get('allow_special',False),allow_unknown_hours=context.get('allow_unknown_hours',True),allow_unknown_price=context.get('allow_unknown_price',False),vetoes=frozenset(context.get('veto_ids',[])),day_counts=tuple(day_counts),fairness_deficit=deficit if context.get('fairness',True) else 0.)
     probs,details,excluded=distribution(model,ctx)
     for rid,detail in details.items():detail['eligible_location_ids']=branches[rid]
