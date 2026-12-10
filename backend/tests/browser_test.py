@@ -5,6 +5,7 @@ import sys
 import uuid
 from pathlib import Path
 from playwright.sync_api import sync_playwright
+from scramp import ScramClient
 
 BASE=os.environ.get('BOOFOOD_TEST_URL','http://127.0.0.1:8787')
 fixture=json.loads(Path(sys.argv[1]).read_text())
@@ -14,8 +15,13 @@ with sync_playwright() as p:
     b=browser.new_context(ignore_https_errors=BASE=='https://localhost:8788',viewport={'width':390,'height':844})
     anonymous=browser.new_context(ignore_https_errors=BASE=='https://localhost:8788')
     assert anonymous.request.get(BASE+'/api/v1/restaurants').status==401
-    bad=anonymous.request.post(BASE+'/api/v1/auth/login',data={'username':'tester1','password':'synthetic-wrong-password'},headers={'Origin':BASE})
-    missing=anonymous.request.post(BASE+'/api/v1/auth/login',data={'username':'missing-user','password':'synthetic-wrong-password'},headers={'Origin':BASE})
+    def invalid_login(name):
+        client=ScramClient(['SCRAM-SHA-256'],name,'synthetic-wrong-password')
+        started=anonymous.request.post(BASE+'/api/v1/auth/scram/begin',data={'first':client.get_client_first()},headers={'Origin':BASE})
+        assert started.status==200
+        client.set_server_first(started.json()['server_first'])
+        return anonymous.request.post(BASE+'/api/v1/auth/scram/finish',data={'challenge_id':started.json()['challenge_id'],'final':client.get_client_final()},headers={'Origin':BASE})
+    bad=invalid_login('tester1');missing=invalid_login('missing-user')
     assert bad.status==missing.status==401 and bad.json()==missing.json()
     pages=[];errors=[]
     for index,context in enumerate([a,b]):

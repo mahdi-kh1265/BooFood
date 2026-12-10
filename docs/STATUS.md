@@ -6,6 +6,14 @@ R04 branch: feat/boofood-r04-production. Corrective PR: https://github.com/mahdi
 
 ## Observed production state
 
+R04 PR #2 passed CI 48434541208 (36 tests plus both browser paths and security checks) and merged at 366f95b53acb48601ebac4e04cd8fcad3ef0eaad2b1662ad46dcc3b71093e4dd. Main CI 48435243486 also passed. The manual Cloudflare retry then succeeded, applied migrations 0001 through 0004 and bound DB. The public HTTPS application renders and health confirms the Python Worker with working D1 reads. Chrome exposes its install action.
+
+Real password verification is NOT working in this deployed version: a synthetic invalid-login request returned a caught JavaScript exception / HTTP 503. Live Cloudflare tail measured 22ms CPU and 255ms wall time for that single failed invocation. This is not a percentile, successful authentication, or verified CPU margin. No real accounts or private restaurant data were provisioned.
+
+The runtime correction uses standard SCRAM-SHA-256 with maintained libraries, keeps 600,000 PBKDF2 iterations on the device, and avoids the production runtime KDF cap. It includes replay prevention, fake records, local browser bundling, preview-URL disabling and bundle trimming; it is under validation. See ADR/0002-password-auth.md.
+
+### Initial build history
+
 The user manually triggered the initial Cloudflare build. The dashboard shows it failed during automatic dependency installation: setuptools discovered migrations and node_modules as unintended packages. Building/deploying and migrations were not reached. The existing Worker resource has no DB binding yet. Do not claim a working application URL or populated production data.
 
 A packaging correction explicitly disables package discovery for this tool-only Python project. CI reproduces Cloudflare's automatic wheel build with an extra node_modules directory. This correction is under exact-commit CI validation. No duplicate database or Worker was created.

@@ -4,7 +4,8 @@ import tempfile
 import unittest
 from pathlib import Path
 from password_admin import prepare
-from passwords import verify
+from scramp import ScramClient
+from scram_auth import server as scram_server,finish
 
 class PasswordAdminTests(unittest.TestCase):
     def test_bootstrap_and_rotation_preserve_ids_and_revoke_sessions(self):
@@ -16,7 +17,7 @@ class PasswordAdminTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT count(*) FROM households').fetchone()[0],1)
             for a in data['accounts']:
                 self.assertNotIn(a['password'],sql.read_text())
-                db.row_factory=sqlite3.Row;record=dict(db.execute('SELECT * FROM password_credentials WHERE user_id=?',(a['id'],)).fetchone());self.assertTrue(verify(a['password'],record))
+                db.row_factory=sqlite3.Row;record=dict(db.execute('SELECT * FROM scram_credentials WHERE user_id=?',(a['id'],)).fetchone());client=ScramClient(['SCRAM-SHA-256'],a['username'],a['password']);first=client.get_client_first();srv=scram_server(record,a['username'],'synthetic-seed','synthetic-server-nonce',first);client.set_server_first(srv.get_server_first());srv.set_client_final(client.get_client_final());client.set_server_final(srv.get_server_final())
                 db.execute("INSERT INTO sessions(id_hash,user_id,created_at,expires_at) VALUES(?,?,datetime('now'),datetime('now','+30 days'))",(a['id'],a['id']))
             newer,newsql=prepare(Path(temp)/'rotated',keys);newdata=json.loads(newer.read_text());db.executescript(newsql.read_text())
             self.assertEqual([a['id'] for a in newdata['accounts']],old_ids)

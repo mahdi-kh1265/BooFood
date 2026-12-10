@@ -13,6 +13,8 @@ def render(base,environment):
     return result
 
 if __name__=='__main__':
+    from build_browser import build
+    build()
     here=Path(__file__).parent
     config=render(json.loads((here/'wrangler.jsonc').read_text(encoding='utf-8-sig')),os.environ)
     (here/'wrangler.production.jsonc').write_text(json.dumps(config,indent=2),encoding='utf-8')

@@ -1,0 +1,14 @@
+{
+  "name": "boofood-browser",
+  "private": true,
+  "scripts": {
+    "build": "esbuild src/auth.ts --bundle --format=iife --global-name=BooFoodAuth --platform=browser --target=safari16,chrome110 --outfile=public/auth.bundle.js --minify --legal-comments=eof"
+  },
+  "dependencies": {
+    "@stdx/crypto": "npm:@jsr/stdx__crypto@0.2.1",
+    "core-js": "3.51.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

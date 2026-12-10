@@ -7,7 +7,7 @@ from browser_setup import setup
 directory=Path(sys.argv[1])
 data=setup(directory)
 db=sqlite3.connect(data['db'])
-order=['households','users','login_keys','password_credentials','restaurants']
+order=['households','users','login_keys','password_credentials','scram_credentials','restaurants']
 lines=[line for line in db.iterdump() if line.startswith('INSERT INTO')]
 sql='\n'.join(line for table in order for line in lines if line.startswith('INSERT INTO "'+table+'"'))
 db.close()

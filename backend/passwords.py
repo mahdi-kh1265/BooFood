@@ -38,7 +38,18 @@ async def verify_worker(password,record):
     salt=to_js(bytes.fromhex(record['salt_hex']))
     usages=to_js(['deriveBits'])
     algorithm=to_js({'name':'PBKDF2','salt':salt,'iterations':record['iterations'],'hash':'SHA-256'},dict_converter=Object.fromEntries)
-    key=await crypto.subtle.importKey('raw',raw,'PBKDF2',False,usages)
-    result=await crypto.subtle.deriveBits(algorithm,key,256)
+    try:
+        key=await crypto.subtle.importKey('raw',raw,'PBKDF2',False,usages)
+        result=await crypto.subtle.deriveBits(algorithm,key,256)
+    except Exception as error:
+        # Only fixed diagnostic categories: never print credentials or raw exceptions.
+        reason=str(error).lower()
+        if 'iteration' in reason and ('100000' in reason or '100,000' in reason):
+            print('Password KDF rejected: native 100000-iteration limit')
+        elif 'buffer' in reason:
+            print('Password KDF rejected: native buffer conversion')
+        else:
+            print('Password KDF rejected: other native crypto failure')
+        raise RuntimeError('Native password verification unavailable') from None
     actual=bytes(Uint8Array.new(result).to_py()).hex()
     return hmac.compare_digest(actual,record['hash_hex'])
