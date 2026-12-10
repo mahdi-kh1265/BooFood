@@ -35,7 +35,9 @@ npx --yes wrangler@4.172.1 deploy --config wrangler.production.jsonc
 
 The generated production config is ignored and preserves the existing D1 binding. No new schema migration is needed for the runtime change; the migration command is a check against the existing migration ledger. The checked-in config has an all-zero local-only binding. Never commit account identifiers, tokens, generated configs or private exports.
 
-For Cloudflare Git builds, retain repository `mahdi-kh1265/BooFood`, production branch `main`, existing encrypted build variables and the existing scoped build token. Set:
+The existing Cloudflare Git-build pipeline can also remain rooted at `backend`, with its current `uv` / `pywrangler` build/deploy commands. Its production config renderer now targets `../worker-ts/index.ts` without Python runtime flags, while the local Python config stays unchanged. CI verifies that the existing commands package the TypeScript bundle. This is the pipeline used for the runtime migration; no browser build-setting change is required.
+
+For an optional direct TypeScript build pipeline, retain repository `mahdi-kh1265/BooFood`, production branch `main`, existing encrypted build variables and the existing scoped build token. Set:
 
 - Root directory: `worker-ts`
 - Build command: `python -m pip install scramp==1.5.0 && python deploy_config.py`
