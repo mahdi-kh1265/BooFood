@@ -158,7 +158,7 @@ class Handler(BaseHTTPRequestHandler):
         digest=hashlib.sha256(raw.value.encode()).hexdigest()
         row=db.execute("SELECT s.*,u.household_id,u.display_name,u.role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id_hash=? AND s.revoked_at IS NULL AND s.expires_at>datetime('now') AND u.active=1",(digest,)).fetchone()
         if not row: raise ApiError('unauthenticated','Sign in required',401)
-        return row
+        return {**dict(row),'csrf':hashlib.sha256(('csrf:'+raw.value).encode()).hexdigest()}
     def scram_login(self,db,path):
         if self.headers.get('Origin')!='http://'+self.headers.get('Host',''):raise ApiError('forbidden','Origin required',403)
         data=self.body();config=db.execute('SELECT dummy_seed FROM auth_config WHERE id=1').fetchone()
@@ -180,7 +180,7 @@ class Handler(BaseHTTPRequestHandler):
         record=db.execute('SELECT p.* FROM scram_credentials p JOIN users u ON u.id=p.user_id WHERE p.username=? AND u.active=1',(challenge['username'],)).fetchone()
         try:final=scram_finish(record,challenge,config['dummy_seed'],data.get('final'))
         except Exception:raise ApiError('unauthenticated','Invalid username or password',401)
-        raw=secrets.token_urlsafe(32);csrf=secrets.token_urlsafe(24);hashed=hashlib.sha256(raw.encode()).hexdigest()
+        raw=secrets.token_urlsafe(32);csrf=hashlib.sha256(('csrf:'+raw).encode()).hexdigest();hashed=hashlib.sha256(raw.encode()).hexdigest()
         db.execute("INSERT INTO sessions(id_hash,user_id,created_at,expires_at) VALUES(?,?,datetime('now'),datetime('now','+30 days'))",(hashed,record['user_id']))
         db.execute('CREATE TABLE IF NOT EXISTS csrf_tokens(session_hash TEXT PRIMARY KEY,token_hash TEXT NOT NULL)')
         db.execute('INSERT INTO csrf_tokens VALUES(?,?)',(hashed,hashlib.sha256(csrf.encode()).hexdigest()))
@@ -207,7 +207,7 @@ class Handler(BaseHTTPRequestHandler):
                     digest=hashlib.sha256(key.encode()).hexdigest()
                     user=db.execute('SELECT user_id FROM login_keys WHERE key_hash=? AND revoked_at IS NULL',(digest,)).fetchone()
                     if not user or not current(db,user['user_id']): raise ApiError('unauthenticated','Invalid username or password',401)
-                token=secrets.token_urlsafe(32); csrf=secrets.token_urlsafe(24)
+                token=secrets.token_urlsafe(32); csrf=hashlib.sha256(('csrf:'+token).encode()).hexdigest()
                 db.execute("INSERT INTO sessions(id_hash,user_id,created_at,expires_at) VALUES(?,?,datetime('now'),datetime('now','+30 days'))",(hashlib.sha256(token.encode()).hexdigest(),user['user_id']))
                 db.execute('CREATE TABLE IF NOT EXISTS csrf_tokens(session_hash TEXT PRIMARY KEY, token_hash TEXT NOT NULL)')
                 db.execute('INSERT INTO csrf_tokens VALUES(?,?)',(hashlib.sha256(token.encode()).hexdigest(),hashlib.sha256(csrf.encode()).hexdigest()))
@@ -222,7 +222,7 @@ class Handler(BaseHTTPRequestHandler):
                 token=self.headers.get('X-CSRF-Token','')
                 if not stored or not hmac.compare_digest(stored['token_hash'],hashlib.sha256(token.encode()).hexdigest()): raise ApiError('forbidden','CSRF token required',403)
             if path=='/api/v1/me' and self.command=='GET':
-                return self.respond({'id':actor,'household_id':hid,'name':session['display_name'],'role':session['role']})
+                return self.respond({'id':actor,'household_id':hid,'name':session['display_name'],'role':session['role'],'csrf':session['csrf']})
             if path=='/api/v1/auth/logout' and self.command=='POST':
                 db.execute("UPDATE sessions SET revoked_at=datetime('now') WHERE id_hash=?",(session['id_hash'],))
                 return self.respond({'ok':True},cookie='boofood_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0')
