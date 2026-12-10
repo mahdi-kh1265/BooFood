@@ -1,33 +1,29 @@
-# BooFood R01 implementation
+# BooFood
 
-This repository currently contains a **local development prototype**, not a deployable Cloudflare app. It uses Python 3.10+ standard library, SQLite and a dependency-free mobile web UI. The original reference model is kept as the canonical recommendation core. See [status](docs/STATUS.md) for exact completed gates and blockers.
+An installable, mobile-first restaurant recommendation PWA for two private accounts sharing one household. Source code is public; restaurant preferences, journals, credentials and backups remain private.
 
-## Start locally
+The application includes Bayesian restaurant rolls and shared decisions, a permanent dining journal with independent ratings, manually maintained menus/prices/hours, statistics, and owner-controlled import/backup/restore. New journal meals queue durably in IndexedDB while offline and synchronize in the foreground under the original account. The service worker caches the public shell and never caches private API responses.
 
-From the repository root, with Python 3.10+:
+Production uses one same-origin Cloudflare Worker and D1. The TypeScript API port preserves the existing database, SCRAM-SHA-256 credentials, sessions, mutation receipts and backup formats. Python remains the canonical mathematical reference, with deterministic cross-language golden tests. See [STATUS.md](docs/STATUS.md) for the actual commissioning/deployment state and remaining acceptance checks; a written port is not evidence of production CPU acceptance.
 
-```powershell
-python backend/cli.py --db backend/boofood.sqlite provision my-household "Person A" "Person B"
-python backend/cli.py --db backend/boofood.sqlite import-handoff my-household "C:\private\seed_restaurants.csv"
-python backend/cli.py --db backend/boofood.sqlite import-handoff my-household "C:\private\seed_restaurants.csv" --commit
-python backend/cli.py --db backend/boofood.sqlite approve-diet my-household RESTAURANT_UUID_AFTER_IMPORT
-python backend/server.py
+## Run and test
+
+Use Python 3.13+ and Node 22.18+:
+
+```sh
+python -m pip install scramp==1.5.0
+PYTHONPATH=backend python -m unittest discover -s backend/tests -v
+python backend/build_browser.py
 ```
 
-Open `http://127.0.0.1:8787`. The first command prints two distinct high-entropy keys once; save them privately. The imported restaurant IDs are deterministic UUIDv5 values from `household + '/boofood/' + source-id`; query the private DB locally to find an ID. The importer does **not** publish the private CSV or create historical visits. It refuses incomplete/unexpected 37-row files. All imported dietary statuses are `unknown` until reviewed and explicitly approved. To use a synthetic catalog instead, use `import` with the columns documented in `backend/cli.py`; preview before `--commit`.
+For PowerShell, set `$env:PYTHONPATH='backend'` before running unittest. Follow [RUN_AND_DEPLOY.md](docs/RUN_AND_DEPLOY.md) for local D1, disposable synthetic accounts, and the existing-database production deployment. Do not rerun provisioning on an existing household.
 
-Run checks with `PYTHONPATH=backend python -m unittest discover -s backend/tests -v` (PowerShell: `$env:PYTHONPATH='backend'` before the Python command), and `node --check frontend/public/app.js`. Python runs the schema migration automatically on a new local database. No dependency installation or remote action occurs.
+CI tests the HTTP application, Python Worker and TypeScript Worker on isolated local databases, including Chromium offline/account-switch/lost-response scenarios, authentication/security, imports, compatible backups, and correction-driven model replay. [Runtime measurements](docs/RUNTIME_MEASUREMENTS.md) distinguish synthetic production profiling from ordinary application acceptance.
 
-## Current behavior
+## Cost and privacy
 
-Two separately provisioned users share one SQLite database. Login creates an HttpOnly SameSite session cookie, unsafe writes require CSRF token, and private reads are scoped to the authenticated household. Tonight rolls the canonical hierarchical Bayesian distribution, persists exact probabilities, enforces known eligibility, and records an explicit shared acceptance. Journal logs real meals, independent stars, bill corrections/deletion and observed totals. Places can be added and edited with manual state, price and dietary review. Offline journal creation queues in IndexedDB with stable IDs and syncs when the app is opened or reconnected. The service worker caches only the public shell; API requests bypass it.
+Workers Free and D1 Free are hard deployment constraints. There are no paid restaurant, map or AI APIs, subscriptions, billing upgrades or automatic capacity upgrades. Free-tier CPU/usage acceptance must be measured and documented before release.
 
-This local server binds only to `127.0.0.1`, uses an HTTP development cookie, and is **not suitable for public exposure**. Do not port-forward it. It lacks production secure cookies, Cloudflare Worker/D1 integration, a full editor, backup/restore, and some conflict workflows. A PWA installation on another phone requires a deployed HTTPS site, which is not present yet. Details in `docs/STATUS.md`.
+Never commit household data, the private handoff, databases, generated deployment configs, passwords, login keys, sessions, tokens or exports. Imports do not fabricate visits or ratings. Dietary status, unknown prices and unknown hours stay explicit; eligibility is a reviewed menu choice, not food-safety certification.
 
-## Privacy and data
-
-Never add actual household data, the handoff, a database, login keys, or `.env` files to git. `.gitignore` excludes likely private paths. Check `git diff --cached` and `git ls-files` before committing. SQLite is authoritative for this local prototype; back up the private `.sqlite` file to an encrypted user-controlled location before changing schemas. The app stores no payment details. A pending offline journal entry exists only in that browser until synchronized, and browser storage can be cleared by the OS.
-
-## Deployment
-
-**Do not deploy this prototype** as the production app. Python Worker + D1 integration, secure cookie/CSRF/origin handling on HTTPS, migration and provisioning tools, and actual free-tier CPU testing are incomplete. The intended deployment is one same-origin Cloudflare Worker with static assets and a private D1 database on a verified free account. There is no automatic upgrade or billing resource in this repository. See `docs/ADR/0001-local-prototype.md`.
+Keep private backups separately from the computer and preserve pending operation IDs during recovery. Device-local pending meals remain vulnerable to deliberate browser-storage clearing or OS eviction. Ratings, edits and catalog changes currently require a connection. Physical phone installation testing is performed by the user.
