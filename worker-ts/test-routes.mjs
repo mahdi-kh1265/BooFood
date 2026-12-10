@@ -1,0 +1,78 @@
+import assert from 'node:assert/strict';
+import {timingSafeEqual} from 'node:crypto';
+import worker from './index.ts';
+import {sqliteBinding} from './test-sqlite.mjs';
+import {uuid5} from './common.ts';
+crypto.subtle.timingSafeEqual=timingSafeEqual;
+let input='';for await(const chunk of process.stdin)input+=chunk;
+const fixture=JSON.parse(input),binding=sqliteBinding(fixture.db),env={DB:binding,ASSETS:{fetch:()=>new Response('synthetic asset')}};
+const origin='https://synthetic.invalid';let cookie='',csrf='';
+async function request(path,method='GET',data,headers={}){
+  return worker.fetch(new Request(origin+'/api/v1'+path,{method,headers:{Origin:origin,'Content-Type':'application/json',...(cookie?{Cookie:cookie}:{}),...(csrf?{'X-CSRF-Token':csrf}:{}),...headers},body:data===undefined?undefined:JSON.stringify(data)}),env);
+}
+const op=()=>crypto.randomUUID();
+async function ok(path,method='GET',data){const response=await request(path,method,data);assert(response.ok,`${method} ${path}: ${response.status} ${await response.clone().text()}`);return response.json()}
+try{
+  assert.equal((await request('/visits')).status,401);
+  assert.equal((await request('/auth/login','POST',{key:fixture.keys[0]},{Origin:'https://evil.invalid'})).status,403);
+  const login=await request('/auth/login','POST',{key:fixture.keys[0]});assert.equal(login.status,200);cookie=login.headers.get('Set-Cookie').split(';')[0];csrf=(await login.json()).csrf;
+  assert.equal((await ok('/me')).household_id,fixture.household);
+  const owner={cookie,csrf};
+  assert.equal((await request('/visits','POST',{}, {'X-CSRF-Token':'wrong'})).status,403);
+  const entry={op_id:op(),restaurant_id:fixture.restaurants[0],local_date:'2026-12-09',meal_kind:'dinner',total_cents:2100,diners:2,notes:'Synthetic café فارسی 🍲'};
+  const created=await ok('/visits','POST',entry);assert.deepEqual(await ok('/visits','POST',entry),created);
+  assert.equal((await request('/visits','POST',{...entry,total_cents:2200})).status,409);
+  const ratingOp=op();await ok('/visits/'+created.id+'/rating','PUT',{op_id:ratingOp,expected_version:0,stars:5,user_id:fixture.people[1]});
+  const second=await request('/auth/login','POST',{key:fixture.keys[1]});cookie=second.headers.get('Set-Cookie').split(';')[0];csrf=(await second.json()).csrf;
+  await ok('/visits/'+created.id+'/rating','PUT',{op_id:ratingOp,expected_version:0,stars:3});
+  const visit=(await ok('/visits')).visits.find(v=>v.id===created.id);assert.deepEqual(Object.fromEntries(visit.ratings.map(r=>[r.user_id,r.stars])),{[fixture.people[0]]:5,[fixture.people[1]]:3});
+  assert.equal((await request('/catalog/import/validate','POST',{rows:[]})).status,403);
+  ({cookie,csrf}=owner);
+  assert.equal((await request('/visits','POST',{...entry,op_id:op(),restaurant_id:fixture.other_place})).status,404);
+  await ok('/visits/'+created.id,'PATCH',{op_id:op(),expected_version:1,total_cents:null});
+  assert.equal((await request('/visits/'+created.id,'PATCH',{op_id:op(),expected_version:1,notes:'stale'})).status,409);
+  const context={local_date:'2026-12-14',mode:'auto',exploration:.25};
+  const preview=await ok('/recommendations/preview','POST',context);assert(Math.abs(Object.values(preview.distribution).reduce((a,b)=>a+b,0)-1)<1e-10);
+  assert(!Object.hasOwn(preview.distribution,fixture.restaurants[3]));assert(!Object.hasOwn(preview.distribution,fixture.restaurants[5]));
+  const cake=await ok('/recommendations/preview','POST',{...context,mode:'cake'});assert.deepEqual(Object.keys(cake.distribution),[fixture.restaurants[3]]);
+  const decision=(await ok('/decisions','POST',{op_id:op(),local_date:context.local_date})).decision;
+  const rolled=await ok('/decisions/'+decision.id+'/roll','POST',{op_id:op(),expected_version:1,context});assert(rolled.probability>0);
+  await ok('/decisions/'+decision.id+'/accept','POST',{op_id:op(),expected_version:2,roll_id:rolled.roll_id});
+  const rid=fixture.restaurants[0],mid=op();
+  await ok('/restaurants/'+rid+'/profile','PUT',{op_id:op(),expected_version:0,official_name:'Synthetic researched',operating_status:'operating',source_url:'https://example.com/menu'});
+  await ok('/restaurants/'+rid+'/menu-items','POST',{op_id:mid,name:'Synthetic safe bowl',description:'<b>Plain text</b>',suitability:'confirm',source_url:'https://example.com/menu',price_cents:1200});
+  let detail=await ok('/restaurants/'+rid+'/details');assert.equal(detail.menu_items[0].price_cents,1200);assert.equal(detail.preferences.find(p=>p.own).observations,1);
+  await ok('/menu-items/'+mid,'PATCH',{op_id:op(),expected_version:1,price_cents:1275});
+  assert.equal((await ok('/restaurants/'+rid+'/details')).menu_items[0].price_cents,1275);
+  const version=(await ok('/restaurants')).restaurants.find(p=>p.id===rid).version;
+  await ok('/restaurants/'+rid+'/schedule','PUT',{op_id:op(),expected_version:version,known:true,checked_at:'2026-12-09',intervals:[[0,10080]]});
+  assert.equal((await ok('/restaurants/'+rid+'/schedule')).known,true);
+  detail=await ok('/restaurants/'+rid+'/details');const loc=detail.locations[0];
+  await ok('/locations/'+loc.id,'PUT',{op_id:op(),expected_version:loc.version,label:'Synthetic reviewed branch',address:'Synthetic address',map_url:null,website_url:'https://example.com',menu_url:null,phone:'',hours_source_url:'https://example.com/hours',source_kind:'official',uncertainty:'',schedule:{known:true,checked_at:'2026-12-09',intervals:[[0,10080]]}});
+  const exported=await ok('/export');assert.equal(exported.backup.version,2);assert(!('sessions'in exported.backup.tables));
+  const validated=await ok('/import/validate','POST',{op_id:op(),backup:exported.backup});
+  await ok('/import/commit','POST',{op_id:op(),backup:exported.backup,confirm:true,expected_revision:validated.revision});
+  const after=await ok('/export');assert.deepEqual(after.backup,exported.backup);
+  await ok('/visits/'+created.id,'DELETE',{op_id:op(),expected_version:2});
+  detail=await ok('/restaurants/'+rid+'/details');assert.equal(detail.preferences.find(p=>p.own).observations,0);
+  assert.equal((await ok('/stats')).observed.dinners,0);
+  // Full-size synthetic commissioning import: 37 destinations / 337 menu rows.
+  const rows=Array.from({length:37},(_,i)=>({id:'synthetic-import-'+i,name:'Synthetic import '+i,category:i===36?'cake':'fast',state:'active',tried_confirmed:'unknown',price_low_cents:'1000',price_high_cents:'1500',cuisines:'synthetic',notes:'Synthetic initial note',user1_target:'0.6',user2_target:'0.7'}));
+  let seedPreview=await ok('/catalog/import/validate','POST',{rows});
+  await ok('/catalog/import/commit','POST',{op_id:op(),rows,confirm:true,expected_revision:seedPreview.revision});
+  const entries=rows.map((row,i)=>({source_id:row.id,profile:{official_name:row.name,source_url:'https://example.com/menu',operating_status:i===35?'permanently_closed':'operating'},locations:[{key:'primary-location',label:'Synthetic branch',source_kind:'official',...(i<25?{verified_at:'2026-12-09',intervals:[[0,10080]]}:{})}],menu_items:Array.from({length:i<4?10:9},(_,j)=>({key:'item-'+j,name:'Synthetic menu '+j,location_key:'primary-location',suitability:j%2?'unknown':'confirm',price_cents:j===0?null:1200+j*25,source_url:'https://example.com/menu'}))}));
+  assert.equal(entries.reduce((n,e)=>n+e.menu_items.length,0),337);
+  const importPreview=await ok('/catalog/enrichment/validate','POST',{entries});assert.equal(importPreview.summary.menu_items,337);assert.equal(importPreview.summary.verified_schedules,25);
+  await ok('/catalog/enrichment/commit','POST',{op_id:op(),entries,confirm:true,expected_revision:importPreview.revision});
+  const imported=(await ok('/restaurants')).restaurants.filter(p=>p.name.startsWith('Synthetic import '));assert.equal(imported.length,37);
+  const importedId=await uuid5(fixture.household+'/boofood/synthetic-import-0');
+  const importedPlace=imported.find(p=>p.id===importedId);await ok('/restaurants/'+importedId,'PATCH',{op_id:op(),expected_version:importedPlace.version,notes:'Synthetic personal correction preserved',dietary_status:'eligible'});
+  const repeat=await ok('/catalog/enrichment/validate','POST',{entries});assert.equal(repeat.summary.locations,0);
+  await ok('/catalog/enrichment/commit','POST',{op_id:op(),entries,confirm:true,expected_revision:repeat.revision});
+  seedPreview=await ok('/catalog/import/validate','POST',{rows});await ok('/catalog/import/commit','POST',{op_id:op(),rows,confirm:true,expected_revision:seedPreview.revision});
+  const stable=(await ok('/restaurants')).restaurants.find(p=>p.id===importedId);assert.equal(stable.notes,'Synthetic personal correction preserved');assert.equal(stable.dietary_status,'eligible');
+  const fullBackup=await ok('/export'),importedIds=new Set(imported.map(p=>p.id));assert.equal(fullBackup.backup.tables.menu_items.filter(m=>importedIds.has(m.restaurant_id)).length,337);assert.equal(fullBackup.backup.tables.prior_preferences.length,74);
+  assert.equal((await ok('/stats')).observed.dinners,0);
+  await ok('/auth/logout','POST');assert.equal((await request('/me')).status,401);
+  console.log('Full synthetic API integration: journal retries, independent ratings, correction/delete replay, choices, menu/profile/hours CRUD, compatible backup/restore, owner and tenant authorization, CSRF/logout: PASS');
+}finally{binding.close()}

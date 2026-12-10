@@ -247,3 +247,5 @@ backend/python_modules/
 backend/runtime/
 
 benchmarks/**/wrangler.bench.jsonc
+worker-ts/wrangler.production.jsonc
+worker-ts/.wrangler/

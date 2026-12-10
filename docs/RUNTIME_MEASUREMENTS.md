@@ -24,3 +24,14 @@ Differential result: Python request handling costs approximately 4–5ms; seven 
 Next: batch independent queries, port the API while preserving the database and credentials, verify SCRAM and mathematical parity, then measure real authentication and ordinary endpoints. Target ordinary interactive p95 CPU below 7ms without CPU-limit errors. No paid capacity.
 
 Primary documentation: [limits](https://developers.cloudflare.com/workers/platform/limits/), [production profiling](https://developers.cloudflare.com/workers/observability/profiling-in-production/), [native constant-time comparison](https://developers.cloudflare.com/workers/runtime-apis/web-crypto/).
+
+## Batched TypeScript follow-up
+
+Source commit `b5047377233370a487d0525be56bb1fe1e8348a5722275cc59a26daa95004e13`; 100 requests per endpoint, seven SELECT statements sent through one D1 batch. All 200 responses matched invocation records; zero errors.
+
+| Workload | Successful warm samples | CPU p95 / max | Worker wall p95 | Browser latency p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Batched D1 | 99 | 1ms / 2ms | 34ms | 275.1ms |
+| Batched D1 plus crypto | 100 | 2ms / 3ms | 34ms | 245.2ms |
+
+The first observed batched D1 invocation used 2ms CPU / 76ms wall / 133.6ms browser time. Browser latency did not show the same improvement as Worker wall time in this run; connection/network/browser effects remain in that measurement. This demonstrates synthetic CPU headroom, not production API acceptance. The new API port batches independent queries, but must pass its real D1/browser/security tests and production measurements before rollout.

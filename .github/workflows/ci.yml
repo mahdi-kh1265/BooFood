@@ -10,6 +10,47 @@ concurrency:
 permissions:
   contents: read
 jobs:
+  typescript:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install synthetic browser tools and build unchanged frontend
+        run: |
+          python -m pip install scramp==1.5.0 playwright==1.51.0
+          python -m playwright install --with-deps chromium
+          python backend/build_browser.py
+      - name: Test TypeScript Worker and local D1 with existing acceptance suites
+        working-directory: worker-ts
+        run: |
+          npx --yes wrangler@4.172.1 deploy --dry-run --outdir "$RUNNER_TEMP/typescript-build"
+          npx --yes wrangler@4.172.1 d1 migrations apply boofood-ts-local-test --local
+          python ../backend/tests/worker_fixture.py "$RUNNER_TEMP/typescript-fixture"
+          npx --yes wrangler@4.172.1 d1 execute boofood-ts-local-test --local --file "$RUNNER_TEMP/typescript-fixture/fixture.sql"
+          npx --yes wrangler@4.172.1 dev --port 8788 --local-protocol https > "$RUNNER_TEMP/typescript-worker.log" 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -kfsS https://localhost:8788/api/v1/health > "$RUNNER_TEMP/typescript-health.json"; then
+              python -c 'import json,os; assert json.load(open(os.environ["RUNNER_TEMP"]+"/typescript-health.json"))["runtime"]=="typescript-worker"'
+              if ! BOOFOOD_TEST_URL=https://localhost:8788 python ../backend/tests/browser_test.py "$RUNNER_TEMP/typescript-fixture/fixture.json"; then
+                tail -n 50 "$RUNNER_TEMP/typescript-worker.log"
+                exit 1
+              fi
+              npx --yes wrangler@4.172.1 d1 execute boofood-ts-local-test --local --command 'DELETE FROM login_attempts'
+              BOOFOOD_TEST_URL=https://localhost:8788 python ../backend/tests/worker_security.py "$RUNNER_TEMP/typescript-fixture/fixture.json"
+              exit 0
+            fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/typescript-worker.log"
+          exit 1
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -42,6 +83,7 @@ jobs:
           node --check frontend/public/app.js
           node --check frontend/public/sw.js
           node --check frontend/public/place-details.js
+          node --check frontend/public/offline.js
       - name: Install browser test tools
         run: |
           python -m pip install playwright==1.51.0 pip-audit==2.8.0
@@ -103,3 +145,4 @@ jobs:
           done
           cat "$RUNNER_TEMP/worker.log"
           exit 1
+
