@@ -1,3 +1,5 @@
+import 'core-js/actual/typed-array/to-base64.js';
+import 'core-js/actual/typed-array/from-base64.js';
 import { ScramClient } from '@stdx/crypto/scram';
 
 export async function signIn(api: Function, username: string, password: string) {
