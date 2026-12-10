@@ -2,28 +2,29 @@
 // A bounded commissioning sampler for the actual deployed API. It has no
 // arbitrary-URL input, credential capture, journal writes or payload export.
 const rows=[],status=document.querySelector('#status'),run=document.querySelector('#run'),download=document.querySelector('#download');
-const endpoints=['/me','/restaurants','/visits','/decisions','/stats','/recommendations/preview'];
+const previewOnly=new URLSearchParams(location.search).has('preview');
+const endpoints=previewOnly?['/recommendations/preview']:['/me','/restaurants','/visits','/decisions','/stats','/recommendations/preview'];
 let runtime='unknown',csrf=null,detailId=null;
 function summarize(){
   document.querySelector('#results').replaceChildren();
   for(const endpoint of [...endpoints,...(detailId?['/restaurants/:id/details']:[])]){
     const group=rows.filter(r=>r.endpoint===endpoint),times=group.filter(r=>r.ok).map(r=>r.latency_ms).sort((a,b)=>a-b);
     const tr=document.createElement('tr');
-    for(const value of [endpoint,group.length,times.length?times[Math.ceil(times.length*.95)-1].toFixed(1)+'ms':'—',group.filter(r=>!r.ok).length]){
+    for(const value of [endpoint,group.length,times.length?times[Math.ceil(times.length*.95)-1].toFixed(1)+'ms':'â€”',group.filter(r=>!r.ok).length]){
       const td=document.createElement('td');td.textContent=String(value);tr.append(td);
     }
     document.querySelector('#results').append(tr);
   }
 }
 run.onclick=async()=>{
-  run.disabled=true;download.disabled=true;rows.length=0;status.textContent='Checking the existing session…';
+  run.disabled=true;download.disabled=true;rows.length=0;status.textContent='Checking the existing sessionâ€¦';
   try{
     const health=await fetch('/api/v1/health',{cache:'no-store',credentials:'same-origin'});runtime=(await health.json()).runtime||'unknown-local';
     const current=await fetch('/api/v1/me',{cache:'no-store',credentials:'same-origin'});
     if(!current.ok)throw Error('Sign in to BooFood in this browser first.');
     const me=await current.json();csrf=me.csrf;
     const catalog=await fetch('/api/v1/restaurants',{cache:'no-store',credentials:'same-origin'});
-    const places=await catalog.json();detailId=places.restaurants?.[0]?.id||null;
+    const places=await catalog.json();detailId=previewOnly?null:places.restaurants?.[0]?.id||null;
     const date=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Chicago',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
     const paths=[...endpoints,...(detailId?['/restaurants/:id/details']:[])],n=Math.max(1,Math.min(100,Number(document.querySelector('#samples').value)||100));
     for(let i=0;i<n;i++)for(const endpoint of paths){
@@ -48,3 +49,4 @@ download.onclick=()=>{
   const url=URL.createObjectURL(new Blob([JSON.stringify({format:'boofood-commissioning-v1',runtime,rows},null,2)],{type:'application/json'})),link=document.createElement('a');
   link.href=url;link.download='BooFood-application-measurements.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),10000);
 };
+

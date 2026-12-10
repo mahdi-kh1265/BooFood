@@ -7,9 +7,9 @@ export async function recommend(db,user,c){
   // Independent bounded queries share one D1 transaction/bridge crossing.
   const commands=[
     ["SELECT id FROM users WHERE household_id=? AND active=1 ORDER BY CASE role WHEN 'owner' THEN 0 ELSE 1 END,id",[hid]],
-    ["SELECT r.*,COALESCE(p.operating_status,'unknown') operating_status FROM restaurants r LEFT JOIN restaurant_profiles p ON p.restaurant_id=r.id AND p.household_id=r.household_id WHERE r.household_id=? AND r.deleted_at IS NULL LIMIT 201",[hid]],
+    ["SELECT r.id,r.name,r.category,r.state,r.dietary_status,r.initial_tried,r.price_high_cents,r.fatigue_tau,COALESCE(p.operating_status,'unknown') operating_status FROM restaurants r LEFT JOIN restaurant_profiles p ON p.restaurant_id=r.id AND p.household_id=r.household_id WHERE r.household_id=? AND r.deleted_at IS NULL LIMIT 201",[hid]],
     ["SELECT v.restaurant_id,r.user_id,r.stars,COUNT(*) n FROM visits v JOIN ratings r ON r.visit_id=v.id AND r.household_id=v.household_id WHERE v.household_id=? AND v.meal_kind='dinner' AND v.deleted_at IS NULL AND v.local_date<=? GROUP BY v.restaurant_id,r.user_id,r.stars",[hid,date]],
-    ['SELECT * FROM prior_preferences WHERE household_id=?',[hid]],
+    ['SELECT restaurant_id,user_id,target,strength FROM prior_preferences WHERE household_id=?',[hid]],
     ["SELECT restaurant_id,MAX(local_date) last_date FROM visits WHERE household_id=? AND meal_kind='dinner' AND deleted_at IS NULL AND local_date<=? GROUP BY restaurant_id",[hid,date]],
     ["SELECT COALESCE(v.occasion,r.category) category,COUNT(*) n FROM visits v LEFT JOIN restaurants r ON r.id=v.restaurant_id AND r.household_id=v.household_id WHERE v.household_id=? AND v.meal_kind='dinner' AND v.deleted_at IS NULL AND v.local_date<=? AND CAST(strftime('%w',v.local_date) AS INTEGER)=? GROUP BY COALESCE(v.occasion,r.category)",[hid,date,(week+1)%7]],
     ['SELECT rc.restaurant_id,c.label FROM restaurant_cuisines rc JOIN restaurants r ON r.id=rc.restaurant_id JOIN cuisines c ON c.id=rc.cuisine_id WHERE r.household_id=?',[hid]],
@@ -27,7 +27,11 @@ export async function recommend(db,user,c){
   let deficit=0;for(const pair of pairs.slice().reverse())deficit=updateDeficit(deficit,pair.a,pair.b);
   const byPlace=grouped(locations,x=>x.restaurant_id),byLocation=grouped(hours,x=>x.location_id),exceptionMap=new Map(exceptions.map(e=>[e.location_id+':'+e.local_date,e])),branches={},model=[];
   for(const x of places){
-    const rid=x.id,tried=x.initial_tried===1||last.has(rid),posterior=[];
+    const rid=x.id,active=['active','experimental'].includes(x.state)&&['operating','unknown'].includes(x.operating_status),dietary=x.dietary_status==='eligible';
+    // These are the first two hard filters in the canonical distribution. An
+    // excluded place never needs posterior, hours or fatigue reconstruction.
+    if(!active||!dietary){model.push({id:rid,category:x.category,cuisines:[],price_cents:null,p1:null,p2:null,active,dietary_ok:dietary});continue}
+    const tried=x.initial_tried===1||last.has(rid),posterior=[];
     for(const id of ids){const prior=priorMap.get(rid+':'+id);let p=Posterior.prior(prior?prior.target:.5,prior?prior.strength:tried?4:2);for(const r of ratings.get(rid+':'+id)||[])p=p.observe(r.stars,r.n);posterior.push(p)}
     const accepted=feedback.filter(f=>f.restaurant_id===rid&&f.response==='accept').reduce((sum,f)=>sum+f.n,0),rejected=feedback.filter(f=>f.restaurant_id===rid&&f.response==='reject'&&f.reason==='food').reduce((sum,f)=>sum+f.n,0);
     const states=(byPlace.get(rid)||[]).map(loc=>[loc,opening(loc,(byLocation.get(loc.id)||[]).map(h=>[h.start_minute,h.end_minute]),exceptionMap,c)]);
@@ -40,3 +44,4 @@ export async function recommend(db,user,c){
   for(const [rid,detail]of Object.entries(details))detail.eligible_location_ids=branches[rid];
   return [places,Object.fromEntries(Object.entries(probs).filter(([,p])=>p>0)),details,excluded];
 }
+
