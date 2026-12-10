@@ -1,6 +1,6 @@
 {
   "name": "boofood",
-  "main": "worker.py",
+  "main": "runtime/worker.py",
   "compatibility_date": "2026-12-09",
   "compatibility_flags": [
     "python_workers"
@@ -23,19 +23,11 @@
   ],
   "workers_dev": true,
   "preview_urls": false,
-  "rules": [
-    {
-      "type": "PythonModule",
-      "globs": [
-        "*.py"
-      ],
-      "fallthrough": false
-    }
-  ],
   "python_modules": {
     "exclude": [
       "**/*.pyc",
       "**/__pycache__/**"
     ]
-  }
+  },
+  "base_dir": "runtime"
 }
