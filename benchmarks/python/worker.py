@@ -28,4 +28,4 @@ class Default(WorkerEntrypoint):
             hmac.digest(digest.encode(),('n=synthetic,r='+nonce).encode(),'sha256')
             result['crypto']=True
         if path not in {'/','/d1','/crypto','/auth-equivalent'}:return Response('Not found',status=404)
-        return Response(json.dumps(result),headers={'Content-Type':'application/json','Cache-Control':'no-store'})
+        return Response(json.dumps(result),headers={'Content-Type':'application/json','Cache-Control':'no-store','Access-Control-Allow-Origin':'*','Access-Control-Expose-Headers':'cf-ray'})
