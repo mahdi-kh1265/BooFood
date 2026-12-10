@@ -15,7 +15,7 @@ The original private seed and researched enrichment were imported through the au
 - Exactly 37 original destinations, 337 menu entries, 37 branches and 25 verified weekly schedules.
 - All 28 supplied subjective preference records preserved; restaurant identifiers and original notes match the private seed.
 - Zero actual visits and zero ratings. An existing shared decision is not a visit.
-- All restaurant dietary states remain explicitly unknown until reviewed.
+- Chipotle and Noodles have reviewed non-pork choices and are eligible; other dietary states remain explicitly unknown until reviewed. Original notes were preserved and review notes appended. A production roll successfully selected Noodles.
 - Café Latte is in the separate cake category.
 - Due retains eight individually sourced menu choices requiring ingredient confirmation.
 - The closed Minneapolis destinations have temporary/permanent closure flags. Replacement branches are not activated.
@@ -37,14 +37,12 @@ The reported production authentication CPU samples remain 61, 41, 26 and 16ms. A
 
 PR #7 contains isolated Python and TypeScript diagnostic workloads for baseline request handling, SHA/HMAC primitives, seven sequential D1 bridge calls and their combination. They use a separate empty benchmark database. The auth-equivalent workload approximates primitive/bridge counts; it is not full authentication or the production SQL workload.
 
-The initial Hello World JavaScript baseline dashboard showed 409 microseconds across two preview invocations. This is a preliminary diagnostic signal only, with no cold/warm separation or p95 claim.
+The production-account benchmark comparison completed on December 9, 2026, using 400 requests per runtime and a separate empty D1 database. Cloudflare invocation logs were correlated by Ray ID with browser timings. Warm p95 CPU was Python 5ms baseline / 4ms crypto / 31ms seven D1 calls / 29ms combined; TypeScript 0ms / 1ms / 6ms / 8ms respectively. One Python combined request failed with an enforced CPU-limit outcome. See [runtime measurements](RUNTIME_MEASUREMENTS.md) for latency, maxima, sample counts and first-observed invocation caveats.
 
-The minimal TypeScript benchmark cloud build reported Ready. Its live response, traffic activation, complete sample collection and Python counterpart deployment remain unverified after browser interruption. No measured migration decision is claimed.
+Differential profiling isolates substantial Python/D1 bridge cost: the seven-call Python workload adds approximately 26ms beyond the empty handler, compared with 6ms for TypeScript. Crypto primitives do not explain the overhead. This supports the authorized TypeScript migration. The combined TypeScript baseline still exceeds the ordinary endpoint target, so batching and production endpoint optimization remain necessary. Full production API migration is in progress; Python is still serving the application.
 
-A TypeScript mathematical core matches the canonical Python core across 84 deterministic synthetic scenarios, posterior parameters/means/variances, fairness, fatigue, constraints, category/exploration mass, and fixed random draws. Local tests passed 50 unit tests; exact-head CI 48452645289 passed at b5cc729d5aaf4c5705ce9b7a7209fa7ae13493832289beef13891b445f2796c6. Production still uses Python. Preserve golden-vector checks before replacing the engine.
+The TypeScript mathematical core matches the canonical Python core across 84 deterministic scenarios including posterior parameters, fairness, fatigue, hard constraints and sampling. An additional 84 deterministic complete SCRAM transcripts match Scramp, covering valid proofs, bad proofs, nonce/channel-binding mismatches, fake records and credential-version changes. The existing browser protocol, 600,000-iteration client KDF and verifier format are preserved; native constant-time comparison is required. These ports are not yet serving production.
 
-## Current interruption
-
-Browser verification was interrupted before the benchmark response returned. The local command environment subsequently rejected process creation because its Windows sandbox configuration contains an invalid file:///workspace path. GitHub remains accessible. Resume from the existing files and PRs; do not redo catalog research or imports.
+Local validation now passes 52 tests, including the authentication-parity addition. Previous exact-head CI 48452645289 passed at b5cc729d5aaf4c5705ce9b7a7209fa7ae13493832289beef13891b445f2796c6. Newer benchmark/authentication changes require fresh exact-head CI.
 
 Release acceptance remains incomplete until measured ordinary-endpoint p95 CPU is below 7ms, authentication and journal/security acceptance are complete, and production browser checks pass. Physical iPhone/Android installation is deferred to the user. Advanced recommendation research, predictive pricing, discovery and elaborate analytics remain out of scope.
