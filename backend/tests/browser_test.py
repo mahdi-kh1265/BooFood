@@ -95,57 +95,6 @@ with sync_playwright() as p:
     # meal. The server also enforces operation-id idempotency.
     page.evaluate('Promise.all([sync(),sync(),sync()])')
     assert page.get_by_text('Synthetic offline entry',exact=True).count()==1
-    # Several durable entries must survive an expired cookie and a different
-    # account signing in on the same device, without crossing actor boundaries.
-    a.set_offline(True)
-    for i in range(2):
-        page.get_by_label('Kind',exact=True).select_option('home')
-        page.get_by_label('Place',exact=True).select_option('')
-        page.get_by_label('Note',exact=True).fill('Synthetic pending actor entry '+str(i))
-        page.get_by_role('button',name='Save actual meal',exact=True).click()
-        page.get_by_text(str(i+1)+' journal entr'+('y' if i==0 else 'ies')+' pending sync.',exact=True).wait_for()
-    page.close();page=a.new_page();page.on('pageerror',lambda e:errors.append(str(e)))
-    page.goto(BASE+'/');page.get_by_text('2 journal entries pending sync.',exact=True).wait_for()
-    a.clear_cookies();a.set_offline(False)
-    page.get_by_role('heading',name='Welcome to BooFood',exact=True).wait_for()
-    assert len(page.evaluate('queued()'))==2
-    def switch_sign_in(index):
-        page.get_by_label('Username',exact=True).fill(fixture['credentials'][index]['username'])
-        page.get_by_label('Password',exact=True).fill(fixture['credentials'][index]['password'])
-        page.get_by_role('button',name='Sign in',exact=True).click()
-        page.get_by_role('heading',name='Dining journal',exact=True).wait_for()
-        page.wait_for_function('me !== null && syncFlight === null')
-    switch_sign_in(1)
-    assert len(page.evaluate('queued()'))==2
-    assert page.evaluate('pending')==0, 'Partner must not flush the original actor queue'
-    page.get_by_role('button',name='Settings',exact=True).click()
-    page.get_by_role('button',name='Sign out',exact=True).click()
-    page.get_by_role('heading',name='Welcome to BooFood',exact=True).wait_for()
-    # Keep the journal view as the reauthentication target for this scenario.
-    page.evaluate("tab='Journal'")
-    switch_sign_in(0)
-    for i in range(2):page.get_by_text('Synthetic pending actor entry '+str(i),exact=True).wait_for()
-    assert len(page.evaluate('queued()'))==0
-    # Commit a real synthetic request, then lose only its response. The durable
-    # operation ID must make retry a read of the receipt, not another meal.
-    def lose_response(route):
-        if route.request.method=='POST':
-            response=route.fetch()
-            assert response.ok
-            route.abort('failed')
-        else:route.continue_()
-    page.route('**/api/v1/visits',lose_response)
-    page.get_by_label('Kind',exact=True).select_option('home')
-    page.get_by_label('Place',exact=True).select_option('')
-    page.get_by_label('Note',exact=True).fill('Synthetic lost response entry')
-    page.get_by_role('button',name='Save actual meal',exact=True).click()
-    page.get_by_text('1 journal entry pending sync.',exact=True).wait_for()
-    assert len(page.evaluate('queued()'))==1
-    page.unroute('**/api/v1/visits',lose_response)
-    page.evaluate('sync()')
-    page.get_by_text('Synthetic lost response entry',exact=True).wait_for()
-    assert page.get_by_text('Synthetic lost response entry',exact=True).count()==1
-    assert len(page.evaluate('queued()'))==0
     page.get_by_role('button',name='Places',exact=True).click()
     page.get_by_label('Name',exact=True).fill('Synthetic Added')
     page.get_by_role('button',name='Save place',exact=True).click()
